@@ -777,7 +777,7 @@ function getPreviousMonthKey(payrollMonthKey) {
 
 function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRate, divisionName = '', ots = [], userName = '', userNip = '') {
   const effectiveSalary = Number(baseSalary || 4045050);
-  const hourlyRate = overrideRate && overrideRate > 0 ? Number(overrideRate) : (effectiveSalary / 173);
+  const hourlyRate = overrideRate && overrideRate > 0 ? Math.round(Number(overrideRate)) : Math.round(effectiveSalary / 173);
   const maxRealHours = isDayShift ? 56 : 30;
   const cappedRealHours = Math.min(Number(rawHours || 0), maxRealHours);
 
@@ -795,6 +795,8 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
       const h = Number(ot.approved_hours ?? ot.duration_hours ?? 0);
       if (h <= 0) continue;
       const desc = String(ot.task_description || '').toLowerCase();
+      const notes = String(ot.approval_notes || '').toLowerCase();
+      const tagInfo = `${desc} ${notes}`;
       const reason = String(ot.reason || '').toLowerCase();
       const isDayOff = Boolean(
         ot.is_weekend_holiday ||
@@ -805,27 +807,19 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
         reason.includes('[off]') ||
         reason.includes('libur roster')
       );
-      const isReliefDuty = Boolean(
-        ot.leave_request_id ||
-        desc.includes('pengganti') ||
-        desc.includes('sambung') ||
-        desc.includes('relief') ||
-        desc.includes('cuti') ||
-        reason.includes('pengganti') ||
-        reason.includes('sambung') ||
-        reason.includes('relief') ||
-        reason.includes('cuti')
-      );
 
       const mult = Number(ot.rate_multiplier || ot.rateMultiplier);
 
-      if (mult === 1.5) {
+      // Prioritas 1: Tag sub-baris eksplisit dari Matriks SPL / Impor Excel ([M15], [M2W], [M2R], [M3], [M4])
+      if (tagInfo.includes('[m15]') || mult === 1.5) {
         paidHours += h * 1.5;
-      } else if (mult === 3.0) {
+      } else if (tagInfo.includes('[m3]') || mult === 3.0) {
         paidHours += h * 3.0;
-      } else if (mult === 4.0) {
+      } else if (tagInfo.includes('[m4]') || mult === 4.0) {
         paidHours += h * 4.0;
-      } else if (mult === 2.0 && !isDayOff && (desc.includes('[m2w]') || desc.includes('kelebihan') || desc.includes('reguler'))) {
+      } else if (tagInfo.includes('[m2w]') || tagInfo.includes('[m2r]')) {
+        paidHours += h * 2.0;
+      } else if (mult === 2.0 && !isDayOff && (desc.includes('kelebihan') || desc.includes('reguler'))) {
         paidHours += h * 2.0;
       } else if (mult === 2.0 && isDayOff) {
         if (isMatchingOrIchtiar) {
@@ -1015,18 +1009,10 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
 
       // Gunakan recordedCompSum dari SPKL jika ada, fallback ke calc.totalPay
       let finalPay = recordedCompSum > 0 ? recordedCompSum : calc.totalPay;
-      const effectivePaidHours = recordedCompSum > 0 && calc.hourlyRate > 0
-        ? Number((recordedCompSum / calc.hourlyRate).toFixed(1))
-        : calc.paidHours;
+      const effectivePaidHours = calc.paidHours > 0
+        ? calc.paidHours
+        : (recordedCompSum > 0 && calc.hourlyRate > 0 ? Number((recordedCompSum / calc.hourlyRate).toFixed(1)) : 0);
       let flexytimeHours = 0;
-      if (group === 'RUMAH TANGGA') {
-        const capRp = budgetMeta.perWismaPersonCap;
-        if (finalPay > capRp && rawApprovedHours > 0) {
-          const flexyRatio = (finalPay - capRp) / finalPay;
-          flexytimeHours = Number((rawApprovedHours * flexyRatio).toFixed(1));
-          finalPay = capRp;
-        }
-      }
 
       const paidCount = approvedOts.filter((r) => r.payment_status === 'paid').length;
       const includedCount = approvedOts.filter((r) => r.payment_status === 'included_in_payroll').length;
@@ -1061,7 +1047,7 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
       };
     });
 
-  // Enforce Effective Shipment Cap cleanly (pro-rata scaling only when raw Shipment total exceeds budgetMeta.shipmentCap)
+  // Enforce Effective Shipment & Rumah Tangga Group Caps cleanly (pro-rata scaling only when group total exceeds cap)
   const rawShipmentTotal = employees
     .filter((e) => e.group === 'SHIPMENT')
     .reduce((s, e) => s + e.rawCalculatedPay, 0);
@@ -1069,12 +1055,31 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
     rawShipmentTotal > budgetMeta.shipmentCap && budgetMeta.shipmentCap > 0
       ? budgetMeta.shipmentCap / rawShipmentTotal
       : 1;
-  if (shipmentScaleFactor < 1) {
-    employees = employees.map((e) =>
-      e.group === 'SHIPMENT'
-        ? { ...e, calculatedPay: Math.floor(e.rawCalculatedPay * shipmentScaleFactor) }
-        : e
-    );
+
+  const rawWismaTotal = employees
+    .filter((e) => e.group === 'RUMAH TANGGA')
+    .reduce((s, e) => s + e.rawCalculatedPay, 0);
+  const wismaScaleFactor =
+    rawWismaTotal > budgetMeta.wismaCap && budgetMeta.wismaCap > 0
+      ? budgetMeta.wismaCap / rawWismaTotal
+      : 1;
+
+  if (shipmentScaleFactor < 1 || wismaScaleFactor < 1) {
+    employees = employees.map((e) => {
+      if (e.group === 'SHIPMENT' && shipmentScaleFactor < 1) {
+        return { ...e, calculatedPay: Math.floor(e.rawCalculatedPay * shipmentScaleFactor) };
+      }
+      if (e.group === 'RUMAH TANGGA' && wismaScaleFactor < 1) {
+        const scaledPay = Math.floor(e.rawCalculatedPay * wismaScaleFactor);
+        const flexyRatio = e.rawCalculatedPay > 0 ? (e.rawCalculatedPay - scaledPay) / e.rawCalculatedPay : 0;
+        return {
+          ...e,
+          calculatedPay: scaledPay,
+          flexytimeHours: Number((e.rawApprovedHours * flexyRatio).toFixed(1)),
+        };
+      }
+      return e;
+    });
   }
 
   const groupTotals = (grp) => {
@@ -1129,7 +1134,8 @@ async function generateBackendPayrollForPeriod(pool, period) {
     SELECT user_id,
            COUNT(*) FILTER (WHERE status IN ('alfa', 'alpa', 'mangkir'))::int AS alpa_days,
            COUNT(*) FILTER (WHERE status IN ('alfa', 'alpa', 'mangkir') AND EXTRACT(ISODOW FROM attendance_date) < 6)::int AS weekday_alpa_days,
-           COALESCE(SUM(late_minutes) FILTER (WHERE status = 'terlambat'), 0)::int AS total_late_minutes
+           COALESCE(SUM(CASE WHEN late_minutes > 0 THEN late_minutes ELSE 0 END), 0)::int AS total_late_minutes,
+           COALESCE(SUM(CASE WHEN late_minutes > 0 AND EXTRACT(ISODOW FROM attendance_date) < 6 AND (attendance_date >= '2026-10-03' OR TO_CHAR(attendance_date, 'YYYY-MM') <> '2026-10') THEN late_minutes ELSE 0 END), 0)::int AS weekday_late_minutes
     FROM hrm_attendances
     WHERE TO_CHAR(attendance_date, 'YYYY-MM') = $1
     GROUP BY user_id
@@ -1140,6 +1146,7 @@ async function generateBackendPayrollForPeriod(pool, period) {
   const settingsRes = await pool.query('SELECT * FROM hrm_payroll_settings ORDER BY updated_at DESC LIMIT 1');
   const pSettings = settingsRes.rows[0] || {};
   const absenceRate = Number(pSettings.absence_deduction_per_day || 155000);
+  const lateRatePerMinute = Number(pSettings.late_deduction_per_minute || 1000);
   const workdaysInMonth = countWeekdaysInMonth(targetPayrollMonth);
 
   const slipsCreated = [];
@@ -1160,10 +1167,18 @@ async function generateBackendPayrollForPeriod(pool, period) {
       : Number(attMap[emp.userId]?.alpa_days || 0);
     const empAlpaRate = isKaryawanTetap ? KARYAWAN_TETAP_DAILY_RATE : absenceRate;
     const absenceDeduction = alpaDays * empAlpaRate;
-    const totalDeductions = bpjsKes + bpjsTk + absenceDeduction;
+
+    // Kebijakan PT FRP: Potongan keterlambatan HANYA aktif untuk 3 Karyawan Tetap (Rp 1.000/menit).
+    // Untuk Shipment (47 org) & Rumah Tangga (33 org), potongan keterlambatan belum diaktifkan (Rp 0).
+    const lateMinutes = isKaryawanTetap
+      ? Number(attMap[emp.userId]?.weekday_late_minutes || 0)
+      : 0;
+    const lateDeduction = isKaryawanTetap ? lateMinutes * lateRatePerMinute : 0;
+
+    const totalDeductions = bpjsKes + bpjsTk + absenceDeduction + lateDeduction;
     const netSalary = Math.max(0, grossIncome - totalDeductions);
     const slipNotes = isKaryawanTetap
-      ? `Gaji Karyawan Tetap Rp 140.000/hari kerja Senin-Jumat (${workdaysInMonth} hk, Tanpa Lembur & Tanpa Potongan BPJS)`
+      ? `Gaji Karyawan Tetap Rp 140.000/hari kerja Senin-Jumat (${workdaysInMonth} hk, Denda Telat ${lateMinutes} mnt @ Rp ${lateRatePerMinute.toLocaleString('id-ID')}, Tanpa Lembur & BPJS)`
       : `Lembur disinkronkan dari periode kerja ${arrears.sourceOvertimeMonth} (Sistem Bulan Mundur N-1)`;
 
     const slipRes = await pool.query(`
@@ -1177,16 +1192,17 @@ async function generateBackendPayrollForPeriod(pool, period) {
       ) VALUES (
         $1, $2, $3, $4,
         0, 0, 0, '[]'::jsonb,
-        $5, $6, 0, $7,
-        $8, $9, 0,
-        $10, $11, $12, $13, 'draft',
-        $14, NOW()
+        $5, $6, $7, $8,
+        $9, $10, 0,
+        $11, $12, $13, $14, 'draft',
+        $15, NOW()
       )
       ON CONFLICT (period_id, user_id) DO UPDATE SET
         period_label = EXCLUDED.period_label,
         base_salary = EXCLUDED.base_salary,
         total_overtime_pay = EXCLUDED.total_overtime_pay,
         gross_income = EXCLUDED.gross_income,
+        late_deduction = EXCLUDED.late_deduction,
         absence_deduction = EXCLUDED.absence_deduction,
         bpjs_kesehatan_deduction = EXCLUDED.bpjs_kesehatan_deduction,
         bpjs_ketenagakerjaan_deduction = EXCLUDED.bpjs_ketenagakerjaan_deduction,
@@ -1205,6 +1221,7 @@ async function generateBackendPayrollForPeriod(pool, period) {
       baseSalary,
       overtimePay,
       grossIncome,
+      lateDeduction,
       absenceDeduction,
       bpjsKes,
       bpjsTk,

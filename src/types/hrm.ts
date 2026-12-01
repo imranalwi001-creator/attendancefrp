@@ -1121,6 +1121,7 @@ export interface PayrollSlip {
   userNip: string;
   divisionId?: string;
   divisionName?: string;
+  operationalGroup?: 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP' | string;
   employeeType: 'tetap' | 'kontrak' | 'magang';
   bankName: string;
   bankAccount: string;

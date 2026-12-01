@@ -39,6 +39,8 @@ import { HrmAnalyticsPage } from '@/pages/hrm/HrmAnalyticsPage';
 import { HrmWhatsAppBroadcast80Page } from '@/pages/hrm/HrmWhatsAppBroadcast80Page';
 import { HrmSubstituteConfirmPage } from '@/pages/hrm/HrmSubstituteConfirmPage';
 import { HrmExecutiveApprovalPage } from '@/pages/hrm/HrmExecutiveApprovalPage';
+import { HrmPimpinanLaporanPage } from '@/pages/hrm/HrmPimpinanLaporanPage';
+import { HrmPimpinanStatusPage } from '@/pages/hrm/HrmPimpinanStatusPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -153,6 +155,48 @@ export const App: React.FC = () => {
                   element={
                     <HrmProtectedRoute allowedRoles={['superadmin', 'admin', 'hrd', 'pimpinan', 'dirut', 'keuangan', 'pengawas', 'korlap', 'k3', 'kepala_regu']}>
                       <HrmReportsPage />
+                    </HrmProtectedRoute>
+                  }
+                />
+
+                {/* Executive Pimpinan & Direksi Dedicated 7-Menu Routes */}
+                <Route
+                  path="/pimpinan/laporan"
+                  element={
+                    <HrmProtectedRoute allowedRoles={['superadmin', 'pimpinan', 'dirut']}>
+                      <HrmPimpinanLaporanPage />
+                    </HrmProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/pimpinan/hadir"
+                  element={
+                    <HrmProtectedRoute allowedRoles={['superadmin', 'pimpinan', 'dirut']}>
+                      <HrmPimpinanStatusPage mode="hadir" />
+                    </HrmProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/pimpinan/terlambat"
+                  element={
+                    <HrmProtectedRoute allowedRoles={['superadmin', 'pimpinan', 'dirut']}>
+                      <HrmPimpinanStatusPage mode="terlambat" />
+                    </HrmProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/pimpinan/cuti"
+                  element={
+                    <HrmProtectedRoute allowedRoles={['superadmin', 'pimpinan', 'dirut']}>
+                      <HrmPimpinanStatusPage mode="cuti" />
+                    </HrmProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/pimpinan/lembur"
+                  element={
+                    <HrmProtectedRoute allowedRoles={['superadmin', 'pimpinan', 'dirut']}>
+                      <HrmPimpinanStatusPage mode="lembur" />
                     </HrmProtectedRoute>
                   }
                 />

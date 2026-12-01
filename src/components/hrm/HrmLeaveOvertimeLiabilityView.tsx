@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { hrmService } from '@/services/hrmService';
 import { api } from '@/services/apiClient';
-import { UserProfile, Division, AppSettings, OvertimeRecord, OvertimeSettings } from '@/types/hrm';
+import { UserProfile, Division, AppSettings, OvertimeRecord, OvertimeSettings, getEmployeeCategoryGroup } from '@/types/hrm';
 import {
   FileSpreadsheet,
   Download,
@@ -216,19 +216,15 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
       // Aturan Intern PT FRP: Hak cuti yang tidak diambil HANGUS dan TIDAK DAPAT DIUANGKAN (Kompensasi Kas: Rp 0)
       const leaveValuationRp = 0;
 
-      // Aturan Direksi PT FRP: Hak lembur (SPKL) HANYA berlaku untuk 80 orang karyawan lapangan/operasional yang sah (Shipment 47 orang & Wisma 33 orang)
-      const opGroup = ((user as any).operational_group || (user as any).operationalGroup || '').toUpperCase();
-      const divNameLower = (user.divisionName || (user as any).division || '').toLowerCase();
-      
-      const isOvertimeEligible = (user as any).overtime_eligible === true ||
-        opGroup === 'SHIPMENT' ||
-        opGroup === 'RUMAH TANGGA' ||
-        divNameLower.includes('shiftman') ||
-        divNameLower.includes('timbangan') ||
-        divNameLower.includes('matching') ||
-        divNameLower.includes('segel') ||
-        divNameLower.includes('wisma') ||
-        divNameLower.includes('biring');
+      // Aturan Direksi PT FRP: Hak lembur (SPKL) HANYA berlaku untuk 80 orang karyawan lapangan/operasional yang sah (Shipment 47 orang & Rumah Tangga 33 orang). Karyawan Tetap (3 orang) Non-Lembur.
+      const resolvedGroup = getEmployeeCategoryGroup(user);
+      const frpGroup: 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP' =
+        resolvedGroup === 'KARYAWAN TETAP'
+          ? 'KARYAWAN TETAP'
+          : resolvedGroup === 'RUMAH TANGGA'
+            ? 'RUMAH TANGGA'
+            : 'SHIPMENT';
+      const isOvertimeEligible = frpGroup === 'SHIPMENT' || frpGroup === 'RUMAH TANGGA';
 
       // ─── LEMBUR PER KARYAWAN ───
       let totalOtHours = 0;
@@ -297,6 +293,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
         nip: user.nip || '-',
         divisionId: user.divisionId,
         divisionName: user.divisionName || (user as any).division || 'Umum',
+        frpGroup,
         jobTitle: (user as any).jobTitle || (user as any).position || 'Staff',
         baseSalary,
         dailyRate,
@@ -317,103 +314,59 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
     });
   }, [liveUsers, liveLeaves, liveOvertimes, allOvertimes, salaryProfiles]);
 
-  // ─── Process Division Aggregation ───────────────────────────────────────────
+  // ─── Process Group Aggregation (3 Official FRP Groups: Shipment, Rumah Tangga, Karyawan Tetap) ───
   const divisionLiabilityData: DivisionLiabilitySummary[] = useMemo(() => {
-    const map = new Map<string, {
-      divisionId: string;
-      divisionName: string;
-      employeeCount: number;
-      totalLeaveQuota: number;
-      totalLeaveUsed: number;
-      totalLeaveRemaining: number;
-      totalLeaveValuationRp: number;
-      totalOtHours: number;
-      paidOtHours: number;
-      unpaidOtHours: number;
-      paidOtPayRp: number;
-      unpaidOtPayRp: number;
-      totalLiabilityRp: number;
-    }>();
-
-    employeeLiabilityData.forEach((emp) => {
-      const divName = emp.divisionName || 'Lainnya';
-      const existing = map.get(divName) || {
-        divisionId: emp.divisionId || divName,
-        divisionName: divName,
-        employeeCount: 0,
-        totalLeaveQuota: 0,
-        totalLeaveUsed: 0,
-        totalLeaveRemaining: 0,
-        totalLeaveValuationRp: 0,
-        totalOtHours: 0,
-        paidOtHours: 0,
-        unpaidOtHours: 0,
-        paidOtPayRp: 0,
-        unpaidOtPayRp: 0,
-        totalLiabilityRp: 0,
-      };
-
-      existing.employeeCount += 1;
-      existing.totalLeaveQuota += emp.leaveQuota;
-      existing.totalLeaveUsed += emp.leaveUsed;
-      existing.totalLeaveRemaining += emp.leaveRemaining;
-      existing.totalLeaveValuationRp += emp.leaveValuationRp;
-      existing.totalOtHours = Number((existing.totalOtHours + emp.totalOtHours).toFixed(1));
-      existing.paidOtHours = Number((existing.paidOtHours + emp.paidOtHours).toFixed(1));
-      existing.unpaidOtHours = Number((existing.unpaidOtHours + emp.unpaidOtHours).toFixed(1));
-      existing.paidOtPayRp += emp.paidOtPayRp;
-      existing.unpaidOtPayRp += emp.unpaidOtPayRp;
-      existing.totalLiabilityRp += emp.totalLiabilityRp;
-
-      map.set(divName, existing);
-    });
+    const GROUP_DEFS: Array<{
+      key: 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP';
+      label: string;
+      defaultCap: number;
+    }> = [
+      { key: 'SHIPMENT', label: 'Shipment', defaultCap: 65000000 },
+      { key: 'RUMAH TANGGA', label: 'Rumah Tangga', defaultCap: 4000000 },
+      { key: 'KARYAWAN TETAP', label: 'Karyawan Tetap', defaultCap: 0 },
+    ];
 
     const divisionCaps = otSettings.divisionBudgetCaps || {};
-    const globalCap = (otSettings.monthlyOvertimeBudgetCap === 88000000 || otSettings.monthlyOvertimeBudgetCap === 76000000 || !otSettings.monthlyOvertimeBudgetCap) 
-      ? 69000000 
-      : otSettings.monthlyOvertimeBudgetCap;
 
-    const totalShiftmanStaff = Array.from(map.values())
-      .filter((d) => {
-        const n = d.divisionName.toLowerCase();
-        return n.includes('shiftman') || n.includes('lapangan') || n.includes('timbangan') || n.includes('matching') || n.includes('segel');
-      })
-      .reduce((sum, d) => sum + d.employeeCount, 0) || 47;
+    return GROUP_DEFS.map((grp) => {
+      const members = employeeLiabilityData.filter((emp: any) => emp.frpGroup === grp.key);
+      const employeeCount = members.length;
+      const totalLeaveQuota = members.reduce((s, e) => s + e.leaveQuota, 0);
+      const totalLeaveUsed = members.reduce((s, e) => s + e.leaveUsed, 0);
+      const totalLeaveRemaining = members.reduce((s, e) => s + e.leaveRemaining, 0);
+      const totalLeaveValuationRp = 0;
 
-    const totalWismaStaff = Array.from(map.values())
-      .filter((d) => {
-        const n = d.divisionName.toLowerCase();
-        return n.includes('wisma') || n.includes('biring');
-      })
-      .reduce((sum, d) => sum + d.employeeCount, 0) || 33;
+      const isNonOt = grp.key === 'KARYAWAN TETAP';
+      const totalOtHours = isNonOt ? 0 : Number(members.reduce((s, e) => s + e.totalOtHours, 0).toFixed(1));
+      const paidOtHours = isNonOt ? 0 : Number(members.reduce((s, e) => s + e.paidOtHours, 0).toFixed(1));
+      const unpaidOtHours = isNonOt ? 0 : Number(members.reduce((s, e) => s + e.unpaidOtHours, 0).toFixed(1));
+      const paidOtPayRp = isNonOt ? 0 : members.reduce((s, e) => s + e.paidOtPayRp, 0);
+      const unpaidOtPayRp = isNonOt ? 0 : members.reduce((s, e) => s + e.unpaidOtPayRp, 0);
 
-    return Array.from(map.values()).map((d) => {
-      // Tentukan alokasi plafon divisi (HANYA BERLAKU UNTUK 80 ORANG SAH: SHIFTMAN LAPANGAN Rp 65jt & WISMA BIRING ERE Rp 4jt)
-      let allocatedBudgetRp = divisionCaps[d.divisionName];
-      if (allocatedBudgetRp === undefined) {
-        const dName = d.divisionName.toLowerCase();
-        const isShiftmanGroup = dName.includes('shiftman') || dName.includes('lapangan') || dName.includes('timbangan') || dName.includes('matching') || dName.includes('segel');
-        const isWismaGroup = dName.includes('wisma') || dName.includes('biring');
+      const allocatedBudgetRp = isNonOt
+        ? 0
+        : (divisionCaps[grp.label] ?? divisionCaps[grp.key] ?? grp.defaultCap);
 
-        if (isShiftmanGroup) {
-          allocatedBudgetRp = Math.round((d.employeeCount / totalShiftmanStaff) * 65000000);
-        } else if (isWismaGroup) {
-          allocatedBudgetRp = Math.round((d.employeeCount / totalWismaStaff) * 4000000);
-        } else {
-          // Divisi staf kantor / IT / non-operasional tidak memiliki plafon lembur (Non-Eligible)
-          allocatedBudgetRp = 0;
-        }
-      }
-
-      const usedBudgetRp = d.paidOtPayRp;
-      const pendingBudgetRp = d.unpaidOtPayRp;
+      const usedBudgetRp = paidOtPayRp;
+      const pendingBudgetRp = unpaidOtPayRp;
       const remainingBudgetRp = Math.max(0, allocatedBudgetRp - (usedBudgetRp + pendingBudgetRp));
       const budgetBurnPercent = allocatedBudgetRp > 0 ? Math.round(((usedBudgetRp + pendingBudgetRp) / allocatedBudgetRp) * 100) : 0;
-      const leaveUsagePercent = d.totalLeaveQuota > 0 ? Math.round((d.totalLeaveUsed / d.totalLeaveQuota) * 100) : 0;
-      const otRealizationPercent = d.totalOtHours > 0 ? Math.round((d.paidOtHours / d.totalOtHours) * 100) : 0;
+      const leaveUsagePercent = totalLeaveQuota > 0 ? Math.round((totalLeaveUsed / totalLeaveQuota) * 100) : 0;
+      const otRealizationPercent = totalOtHours > 0 ? Math.round((paidOtHours / totalOtHours) * 100) : 0;
 
       return {
-        ...d,
+        divisionId: grp.key,
+        divisionName: grp.label,
+        employeeCount,
+        totalLeaveQuota,
+        totalLeaveUsed,
+        totalLeaveRemaining,
+        totalLeaveValuationRp,
+        totalOtHours,
+        paidOtHours,
+        unpaidOtHours,
+        paidOtPayRp,
+        unpaidOtPayRp,
         allocatedBudgetRp,
         usedBudgetRp,
         pendingBudgetRp,
@@ -423,7 +376,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
         otRealizationPercent,
         totalLiabilityRp: pendingBudgetRp, // Beban kas riil murni uang lembur belum cair
       };
-    }).sort((a, b) => b.totalLiabilityRp - a.totalLiabilityRp);
+    });
   }, [employeeLiabilityData, otSettings]);
 
   // ─── Company-wide Grand Totals ──────────────────────────────────────────────
@@ -554,10 +507,10 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
         { Parameter: 'Catatan Kebijakan PT FRP', Nilai: 'Sisa cuti hangus di akhir periode. Hak lembur hanya berlaku untuk 80 orang personil sah.' },
       ];
 
-      // Sheet 2: Rekap Per Divisi
+      // Sheet 2: Rekap Per Kelompok (Shipment, Rumah Tangga, Karyawan Tetap)
       const divDataExport = divisionLiabilityData.map((d, idx) => ({
         'No': idx + 1,
-        'Nama Divisi': d.divisionName,
+        'Nama Kelompok': d.divisionName,
         'Jumlah Staf': d.employeeCount,
         'Kuota Cuti (Hari)': d.totalLeaveQuota,
         'Cuti TELAH DIAMBIL (Hari)': d.totalLeaveUsed,
@@ -571,7 +524,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
         'Lembur BELUM DICAIRKAN (Rp)': d.pendingBudgetRp,
         'Pagu Lembur TERSISA (Rp)': d.remainingBudgetRp,
         'Serapan Anggaran (%)': `${d.budgetBurnPercent}%`,
-        'Total Liabilitas Kas Divisi (Rp)': d.pendingBudgetRp,
+        'Total Liabilitas Kas Kelompok (Rp)': d.pendingBudgetRp,
       }));
 
       // Sheet 3: Detail Per Karyawan
@@ -602,7 +555,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
       const wsEmp = XLSX.utils.json_to_sheet(empDataExport);
 
       XLSX.utils.book_append_sheet(wb, wsSum, 'Ringkasan_Pagu_Anggaran');
-      XLSX.utils.book_append_sheet(wb, wsDiv, 'Rekap_Per_Divisi');
+      XLSX.utils.book_append_sheet(wb, wsDiv, 'Rekap_Per_Kelompok');
       XLSX.utils.book_append_sheet(wb, wsEmp, 'Detail_Hak_Per_Karyawan');
 
       const fileName = `Laporan_Rekap_Cuti_Lembur_Anggaran_FRP_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -834,7 +787,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5 text-primary" />
-                <span>1. Rekapitulasi per Divisi ({divisionLiabilityData.length} Divisi)</span>
+                <span>1. Rekapitulasi per Kelompok ({divisionLiabilityData.length} Kelompok)</span>
               </button>
 
               <button
@@ -939,7 +892,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
             <CardTitle className="text-sm font-bold text-foreground flex items-center justify-between">
               <span className="flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-primary" />
-                Matriks Rekapitulasi Cuti, Lembur &amp; Anggaran per Divisi
+                Matriks Rekapitulasi Cuti, Lembur &amp; Anggaran per Kelompok
               </span>
               <Badge variant="outline" className="text-xs font-semibold">
                 Periode: {new Date().toLocaleString('id-ID', { month: 'long', year: 'numeric' })}
@@ -954,7 +907,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
               <table className="w-full text-xs text-left">
                 <thead className="bg-muted/70 text-muted-foreground border-b border-border font-bold">
                   <tr>
-                    <th colSpan={2} className="p-2.5 border-r border-border text-center bg-muted/90">DIVISI &amp; STAF</th>
+                    <th colSpan={2} className="p-2.5 border-r border-border text-center bg-muted/90">KELOMPOK &amp; STAF</th>
                     <th colSpan={4} className="p-2.5 border-r border-border text-center bg-teal-500/10 text-teal-900 dark:text-teal-300">
                       REKAPITULASI HAK CUTI
                     </th>
@@ -967,7 +920,7 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
                     <th className="p-2.5 text-center bg-muted/90">TOTAL</th>
                   </tr>
                   <tr className="border-t border-border/60 text-[11px]">
-                    <th className="p-2.5">Nama Divisi</th>
+                    <th className="p-2.5">Nama Kelompok</th>
                     <th className="p-2.5 text-center border-r border-border">Staf</th>
 
                     {/* Cuti Columns */}
@@ -1343,13 +1296,13 @@ export const HrmLeaveOvertimeLiabilityView: React.FC = () => {
               </div>
             </div>
 
-            {/* Tabel Cetak Per Divisi */}
+            {/* Tabel Cetak Per Kelompok */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase text-slate-800">Rekapitulasi per Departemen / Divisi (Khusus 80 Personil Sah):</h4>
+              <h4 className="text-xs font-bold uppercase text-slate-800">Rekapitulasi per Kelompok Resmi (Shipment, Rumah Tangga, Karyawan Tetap):</h4>
               <table className="w-full text-[11px] border-collapse border border-slate-300">
                 <thead className="bg-slate-100 font-bold">
                   <tr>
-                    <th className="border border-slate-300 p-1.5 text-left">Divisi</th>
+                    <th className="border border-slate-300 p-1.5 text-left">Kelompok</th>
                     <th className="border border-slate-300 p-1.5 text-center">Staf</th>
                     <th className="border border-slate-300 p-1.5 text-center">Cuti Diambil</th>
                     <th className="border border-slate-300 p-1.5 text-center">Sisa Cuti</th>

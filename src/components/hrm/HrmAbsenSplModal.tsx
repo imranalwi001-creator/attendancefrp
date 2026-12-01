@@ -347,12 +347,13 @@ export const HrmAbsenSplModal: React.FC<HrmAbsenSplModalProps> = ({
     };
   }, [monthDaysData]);
 
-  // Per-employee Lateness Penalty: Rp 1.000/menit for Special Officers (Aslam, Samsi, Takdir)
+  // Per-employee Lateness Penalty: HANYA aktif untuk 3 Karyawan Tetap (Aslam, Samsi, Takdir)
+  // Shipment & Rumah Tangga belum diberlakukan potongan keterlambatan (Rp 0)
   const isSpecialTarget = selectedEmployee
-    ? isLeadershipSpecialFieldOfficer(selectedEmployee) || selectedEmployee.isLateDeductionEnabled === true
+    ? isLeadershipSpecialFieldOfficer(selectedEmployee) || getEmployeeCategoryGroup(selectedEmployee) === 'KARYAWAN TETAP'
     : false;
-  const lateRatePerMin = selectedEmployee?.lateDeductionPerMinute || 1000;
-  const totalLatePenalty = summary.totalLateMinutes * lateRatePerMin;
+  const lateRatePerMin = isSpecialTarget ? (selectedEmployee?.lateDeductionPerMinute || 1000) : 0;
+  const totalLatePenalty = isSpecialTarget ? summary.totalLateMinutes * lateRatePerMin : 0;
 
   // Handle Print Action
   const handlePrint = () => {

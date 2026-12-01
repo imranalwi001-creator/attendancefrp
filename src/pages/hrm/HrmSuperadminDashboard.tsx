@@ -42,6 +42,7 @@ import {
   ArrowUpRight,
   Bell,
   UserX,
+  ChevronRight,
 } from 'lucide-react';
 import {
   AreaChart,
@@ -280,6 +281,30 @@ const formatDateId = (ymd: string) => {
   });
 };
 
+const getPrevDateStr = (ymd: string): string => {
+  if (!ymd || !ymd.includes('-')) return ymd;
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) - 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+};
+
+const getWitaMinutesNow = (): number => {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+    return h * 60 + m;
+  } catch {
+    const d = new Date(Date.now() + 8 * 3600 * 1000);
+    return d.getUTCHours() * 60 + d.getUTCMinutes();
+  }
+};
+
 export const HrmSuperadminDashboard: React.FC = () => {
   const { user } = useHrmAuth();
   const [viewMode, setViewMode] = useState<'admin' | 'executive'>('admin');
@@ -296,6 +321,7 @@ export const HrmSuperadminDashboard: React.FC = () => {
   const [trendMode, setTrendMode] = useState<'rate' | 'composition'>('rate');
 
   const [overview, setOverview] = useState<LiveOverviewPayload | null>(null);
+  const [overnightShift3, setOvernightShift3] = useState<{ date: string; stats: ShiftBucketStats } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
@@ -342,6 +368,30 @@ export const HrmSuperadminDashboard: React.FC = () => {
         if (res?.success && res.data) {
           setOverview(res.data);
           setLastSyncedAt(res.data.meta.serverTimeWita || '');
+
+          // Opsi 1: Pada 00:00–07:29 WITA saat melihat hari ini, tarik Shift III Lanjutan H-1 yang sedang aktif di lapangan
+          const isTodayView = res.data.meta.date === res.data.meta.todayWita;
+          const isPreDawn = getWitaMinutesNow() < 7 * 60 + 30;
+          if (isTodayView && isPreDawn) {
+            const prevDate = getPrevDateStr(res.data.meta.todayWita);
+            const prevParams = new URLSearchParams({
+              month: prevDate.slice(0, 7),
+              date: prevDate,
+              group: groupFilter,
+            });
+            api
+              .get<{ success: boolean; data: LiveOverviewPayload }>(`/superadmin/live-overview?${prevParams.toString()}`)
+              .then((prevRes) => {
+                if (prevRes?.success && prevRes.data?.today?.shifts?.SHIFT_III) {
+                  setOvernightShift3({ date: prevDate, stats: prevRes.data.today.shifts.SHIFT_III });
+                } else {
+                  setOvernightShift3(null);
+                }
+              })
+              .catch(() => setOvernightShift3(null));
+          } else {
+            setOvernightShift3(null);
+          }
         }
       } catch (err) {
         console.error('[Superadmin Dashboard] Gagal memuat live-overview:', err);
@@ -485,6 +535,8 @@ export const HrmSuperadminDashboard: React.FC = () => {
   const shiftStatsMap = shiftScope === 'today' ? today?.shifts : month?.shifts;
   const activeShiftNow = overview?.meta.activeShiftNow || 'SHIFT_I';
   const isViewingToday = overview?.meta.date === overview?.meta.todayWita;
+  // Pada 00:00–07:29 WITA, Shift III yang aktif adalah Shift III lanjutan H-1 (22:30 kemarin s/d 07:30 hari ini), BUKAN Shift III jadwal hari ini
+  const isOvernightCarryover = isViewingToday && getWitaMinutesNow() < 7 * 60 + 30;
 
   const pctShipment = headcount.total > 0 ? ((headcount.shipment / headcount.total) * 100).toFixed(1) : '56.6';
   const pctRumahTangga = headcount.total > 0 ? ((headcount.rumahTangga / headcount.total) * 100).toFixed(1) : '39.8';
@@ -1063,6 +1115,54 @@ export const HrmSuperadminDashboard: React.FC = () => {
                 );
               })()}
 
+              {/* Opsi 1: Banner Khusus Shift III Lanjutan H-1 yang Sedang Aktif di Lapangan (00:00–07:30 WITA) */}
+              {shiftScope === 'today' && isOvernightCarryover && overnightShift3 && (
+                <div className="rounded-2xl border border-indigo-500/40 bg-indigo-500/5 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                      <Moon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-extrabold text-foreground">
+                          Shift III Berjalan (Jadwal {formatDateId(overnightShift3.date)} • 22:30 – 07:30 WITA)
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[9.5px] font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                          AKTIF DI LAPANGAN
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Sedang bertugas sekarang:{' '}
+                        <strong className="text-emerald-600 dark:text-emerald-400 font-mono">
+                          {overnightShift3.stats.hadir} / {overnightShift3.stats.total} Org Hadir
+                        </strong>
+                        {overnightShift3.stats.cuti + overnightShift3.stats.izin > 0 && (
+                          <span> • Cuti/Izin: <strong>{overnightShift3.stats.cuti + overnightShift3.stats.izin}</strong></span>
+                        )}
+                        {overnightShift3.stats.mangkir > 0 && (
+                          <span> • Mangkir: <strong className="text-rose-600">{overnightShift3.stats.mangkir}</strong></span>
+                        )}
+                        {' '}— Shift III jadwal {formatDateId(overview.meta.date)} baru mulai pukul <strong>22:30 WITA</strong>.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setSelectedMonth(overnightShift3.date.slice(0, 7));
+                      setSelectedDate(overnightShift3.date);
+                    }}
+                    className="rounded-xl text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 shrink-0 gap-1"
+                  >
+                    Lihat Detail {formatDateId(overnightShift3.date).split(',')[1]?.trim() || overnightShift3.date}
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              )}
+
               {/* 4 Active Shift Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
                 {(['SHIFT_I', 'SHIFT_II', 'SHIFT_III', 'DAY_SHIFT'] as ActiveShiftKey[]).map((key) => {
@@ -1070,7 +1170,9 @@ export const HrmSuperadminDashboard: React.FC = () => {
                   if (!s) return null;
                   const meta = SHIFT_META[key];
                   const ShiftIcon = meta.icon;
-                  const isActiveNow = isViewingToday && shiftScope === 'today' && activeShiftNow === key;
+                  // Shift III jadwal hari ini HANYA aktif mulai 22:30 WITA hari ini (bukan 00:00–07:29 WITA)
+                  const isUpcomingTodayShift3 = isOvernightCarryover && shiftScope === 'today' && key === 'SHIFT_III';
+                  const isActiveNow = isViewingToday && shiftScope === 'today' && activeShiftNow === key && !isUpcomingTodayShift3;
                   const cutiIzinTotal = s.cuti + s.izin;
 
                   return (
@@ -1101,6 +1203,11 @@ export const HrmSuperadminDashboard: React.FC = () => {
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[9px] font-bold">
                                 <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
                                 AKTIF
+                              </span>
+                            )}
+                            {isUpcomingTodayShift3 && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[9px] font-bold">
+                                MULAI 22:30
                               </span>
                             )}
                           </div>

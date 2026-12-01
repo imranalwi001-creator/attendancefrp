@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { hrmService } from '@/services/hrmService';
-import { AttendanceRecord, UserProfile, OvertimeRecord, LeaveRequest, EmployeeKpiRecord, DisciplinaryRecord, isOfficialFrEmployee } from '@/types/hrm';
+import { AttendanceRecord, UserProfile, OvertimeRecord, LeaveRequest, EmployeeKpiRecord, DisciplinaryRecord, isOfficialFrEmployee, getEmployeeCategoryGroup } from '@/types/hrm';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -58,7 +58,7 @@ import {
 export const HrmOverallAnalyticsTab: React.FC = () => {
   const currentMonthStr = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
-  const [selectedDivision, setSelectedDivision] = useState<string>('all');
+  const [selectedGroup, setSelectedGroup] = useState<'all' | 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP'>('all');
   const [selectedUser, setSelectedUser] = useState<string>('all');
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
@@ -109,73 +109,82 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
     };
   }, []);
 
-  // Filtered dataset according to Month, Division, User
+  // Helper resolve official 3-group FRP
+  const resolveGroup = (item: any, user?: UserProfile): 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP' => {
+    const grp = getEmployeeCategoryGroup(user || item);
+    if (grp === 'KARYAWAN TETAP') return 'KARYAWAN TETAP';
+    if (grp === 'RUMAH TANGGA') return 'RUMAH TANGGA';
+    return 'SHIPMENT';
+  };
+
+  // Filtered dataset according to Month, Kelompok (Shipment / Rumah Tangga / Karyawan Tetap), User
   const filteredAttendances = useMemo(() => {
     return attendances.filter((a) => {
       const user = users.find((u) => u.id === a.userId);
-      const uDiv = a.divisionName || user?.divisionName || user?.division || '';
+      const grp = resolveGroup(a, user);
       const attDate = a.date || a.attendanceDate || '';
 
       const matchesMonth = attDate.startsWith(selectedMonth);
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || a.userId === selectedUser;
 
-      return matchesMonth && matchesDiv && matchesUser;
+      return matchesMonth && matchesGroup && matchesUser;
     });
-  }, [attendances, users, selectedMonth, selectedDivision, selectedUser]);
+  }, [attendances, users, selectedMonth, selectedGroup, selectedUser]);
 
   const filteredOvertimes = useMemo(() => {
     return overtimes.filter((o) => {
       const user = users.find((u) => u.id === o.userId);
-      const uDiv = o.divisionName || user?.divisionName || user?.division || '';
+      const grp = resolveGroup(o, user);
+      if (grp === 'KARYAWAN TETAP') return false; // Kebijakan PT FRP: Karyawan Tetap Non-Lembur
       const matchesMonth = (o.date || '').startsWith(selectedMonth);
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || o.userId === selectedUser;
-      return matchesMonth && matchesDiv && matchesUser;
+      return matchesMonth && matchesGroup && matchesUser;
     });
-  }, [overtimes, users, selectedMonth, selectedDivision, selectedUser]);
+  }, [overtimes, users, selectedMonth, selectedGroup, selectedUser]);
 
   const filteredLeaves = useMemo(() => {
     return leaves.filter((l) => {
       const user = users.find((u) => u.id === l.userId);
-      const uDiv = l.divisionName || user?.divisionName || user?.division || '';
+      const grp = resolveGroup(l, user);
       const matchesMonth = (l.startDate || '').startsWith(selectedMonth);
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || l.userId === selectedUser;
-      return matchesMonth && matchesDiv && matchesUser;
+      return matchesMonth && matchesGroup && matchesUser;
     });
-  }, [leaves, users, selectedMonth, selectedDivision, selectedUser]);
+  }, [leaves, users, selectedMonth, selectedGroup, selectedUser]);
 
   const filteredKpis = useMemo(() => {
     return kpis.filter((k) => {
       const user = users.find((u) => u.id === k.userId);
-      const uDiv = k.divisionName || user?.divisionName || user?.division || '';
+      const grp = resolveGroup(k, user);
       const matchesMonth = k.periodMonth === selectedMonth;
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || k.userId === selectedUser;
-      return matchesMonth && matchesDiv && matchesUser;
+      return matchesMonth && matchesGroup && matchesUser;
     });
-  }, [kpis, users, selectedMonth, selectedDivision, selectedUser]);
+  }, [kpis, users, selectedMonth, selectedGroup, selectedUser]);
 
   const filteredDisciplinaries = useMemo(() => {
     return disciplinaries.filter((d) => {
       const user = users.find((u) => u.id === d.userId);
-      const uDiv = d.divisionName || user?.divisionName || user?.division || '';
+      const grp = resolveGroup(d, user);
       const matchesMonth = (d.violationDate || '').startsWith(selectedMonth);
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || d.userId === selectedUser;
-      return matchesMonth && matchesDiv && matchesUser;
+      return matchesMonth && matchesGroup && matchesUser;
     });
-  }, [disciplinaries, users, selectedMonth, selectedDivision, selectedUser]);
+  }, [disciplinaries, users, selectedMonth, selectedGroup, selectedUser]);
 
   // ─── AGGREGATED ENGINE: REKAPITULASI PER KARYAWAN (1 BARIS PER KARYAWAN) ───
   const employeeRecap = useMemo(() => {
-    // Determine target users (filter by division & user if applicable)
+    // Determine target users (filter by group & user if applicable)
     let targetUsers = users.filter((u) => {
-      const uDiv = u.divisionName || u.division || '';
-      const matchesDiv = selectedDivision === 'all' || uDiv.toLowerCase() === selectedDivision.toLowerCase();
+      const grp = resolveGroup(u);
+      const matchesGroup = selectedGroup === 'all' || grp === selectedGroup;
       const matchesUser = selectedUser === 'all' || u.id === selectedUser;
-      return matchesDiv && matchesUser;
+      return matchesGroup && matchesUser;
     });
 
     // Also include any user who has attendance in filteredAttendances but might be missing
@@ -191,6 +200,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
     });
 
     return targetUsers.map((u) => {
+      const grp = resolveGroup(u);
       const uAtts = filteredAttendances.filter((a) => a.userId === u.id);
       const totalHadir = uAtts.filter((a) => a.status === 'hadir').length;
       const totalTelat = uAtts.filter((a) => a.status === 'terlambat').length;
@@ -209,8 +219,10 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
         .filter((l) => l.leaveType !== 'annual_leave' && l.leaveType !== 'sick_leave' && (l.leaveType as any) !== 'cuti' && (l.leaveType as any) !== 'sakit')
         .reduce((sum, l) => sum + (l.totalDays || 1), 0);
 
-      // Overtime per employee
-      const uOts = filteredOvertimes.filter((o) => o.userId === u.id && (o.status === 'approved' || o.status === 'completed'));
+      // Overtime per employee (0 untuk Karyawan Tetap)
+      const uOts = grp === 'KARYAWAN TETAP'
+        ? []
+        : filteredOvertimes.filter((o) => o.userId === u.id && (o.status === 'approved' || o.status === 'completed'));
       const otHours = uOts.reduce((sum, o) => sum + (Number(o.approvedHours ?? o.durationHours) || 0), 0);
       const otPay = uOts.reduce((sum, o) => sum + (Number(o.compensationAmount ?? o.totalPay) || 0), 0);
 
@@ -223,6 +235,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
         userId: u.id,
         name: u.fullName || u.name,
         nip: u.nip || '-',
+        group: grp,
         division: u.divisionName || u.division || 'Umum',
         totalDaysPresent,
         totalHadir,
@@ -237,34 +250,39 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
         spCount,
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
-  }, [users, filteredAttendances, filteredLeaves, filteredOvertimes, filteredDisciplinaries, selectedDivision, selectedUser]);
+  }, [users, filteredAttendances, filteredLeaves, filteredOvertimes, filteredDisciplinaries, selectedGroup, selectedUser]);
 
-  // ─── AGGREGATED ENGINE: REKAPITULASI PER DIVISI (1 BARIS PER DIVISI) ───────
-  const divisionRecap = useMemo(() => {
-    let targetDivisions = divisions;
-    if (selectedDivision !== 'all') {
-      targetDivisions = divisions.filter((d) => d.name.toLowerCase() === selectedDivision.toLowerCase());
-    }
+  // ─── AGGREGATED ENGINE: REKAPITULASI PER KELOMPOK (3 KELOMPOK RESMI PT FRP) ───
+  const groupRecap = useMemo(() => {
+    const ALL_GROUPS: Array<{ key: 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP'; name: string; code: string; desc: string }> = [
+      { key: 'SHIPMENT', name: 'Shipment', code: 'SHP', desc: 'Personil Lapangan (FR07034–FR07080)' },
+      { key: 'RUMAH TANGGA', name: 'Rumah Tangga', code: 'RTG', desc: 'Wisma Biring Ere (FR07001–FR07033)' },
+      { key: 'KARYAWAN TETAP', name: 'Karyawan Tetap', code: 'KTP', desc: 'Petugas Khusus Pimpinan (Non-Lembur)' },
+    ];
 
-    return targetDivisions.map((div) => {
-      const divEmployees = employeeRecap.filter((e) => e.division.toLowerCase() === div.name.toLowerCase());
-      const employeeCount = divEmployees.length;
+    const targetGroups = selectedGroup === 'all' ? ALL_GROUPS : ALL_GROUPS.filter((g) => g.key === selectedGroup);
 
-      const totalHadir = divEmployees.reduce((sum, e) => sum + e.totalHadir, 0);
-      const totalTelat = divEmployees.reduce((sum, e) => sum + e.totalTelat, 0);
-      const totalLateMins = divEmployees.reduce((sum, e) => sum + e.totalLateMins, 0);
-      const totalCuti = divEmployees.reduce((sum, e) => sum + e.cutiDays, 0);
-      const totalSakit = divEmployees.reduce((sum, e) => sum + e.sakitDays, 0);
-      const totalIzin = divEmployees.reduce((sum, e) => sum + e.izinDays, 0);
-      const totalOtHours = divEmployees.reduce((sum, e) => sum + e.otHours, 0);
-      const totalOtPay = divEmployees.reduce((sum, e) => sum + e.otPay, 0);
+    return targetGroups.map((grp) => {
+      const grpEmployees = employeeRecap.filter((e) => e.group === grp.key);
+      const employeeCount = grpEmployees.length;
+
+      const totalHadir = grpEmployees.reduce((sum, e) => sum + e.totalHadir, 0);
+      const totalTelat = grpEmployees.reduce((sum, e) => sum + e.totalTelat, 0);
+      const totalLateMins = grpEmployees.reduce((sum, e) => sum + e.totalLateMins, 0);
+      const totalCuti = grpEmployees.reduce((sum, e) => sum + e.cutiDays, 0);
+      const totalSakit = grpEmployees.reduce((sum, e) => sum + e.sakitDays, 0);
+      const totalIzin = grpEmployees.reduce((sum, e) => sum + e.izinDays, 0);
+      const totalOtHours = grp.key === 'KARYAWAN TETAP' ? 0 : grpEmployees.reduce((sum, e) => sum + e.otHours, 0);
+      const totalOtPay = grp.key === 'KARYAWAN TETAP' ? 0 : grpEmployees.reduce((sum, e) => sum + e.otPay, 0);
 
       const totalPresences = totalHadir + totalTelat;
       const avgRate = totalPresences > 0 ? Math.round((totalHadir / totalPresences) * 100) : 0;
 
       return {
-        divisionName: div.name,
-        divisionCode: div.code || div.name.substring(0, 8),
+        groupKey: grp.key,
+        groupName: grp.name,
+        groupCode: grp.code,
+        groupDesc: grp.desc,
         employeeCount,
         totalHadir,
         totalTelat,
@@ -277,7 +295,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
         avgRate,
       };
     });
-  }, [divisions, selectedDivision, employeeRecap]);
+  }, [selectedGroup, employeeRecap]);
 
   // Overall KPI Statistics
   const totalAttRecords = filteredAttendances.length;
@@ -360,24 +378,24 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
       const wsEmp = XLSX.utils.json_to_sheet(empData);
       XLSX.utils.book_append_sheet(wb, wsEmp, 'Rekap Per Karyawan');
 
-      // Sheet 2: Rekapitulasi Per Divisi (1 Baris Per Divisi)
-      const divData = divisionRecap.map((d, idx) => ({
+      // Sheet 2: Rekapitulasi Per Kelompok (Shipment, Rumah Tangga, Karyawan Tetap)
+      const grpData = groupRecap.map((g, idx) => ({
         No: idx + 1,
-        'Nama Divisi': d.divisionName,
-        'Kode Divisi': d.divisionCode,
-        'Jumlah Karyawan': d.employeeCount,
-        'Total Hadir': d.totalHadir,
-        'Total Terlambat': d.totalTelat,
-        'Total Menit Telat': d.totalLateMins,
-        'Total Cuti (Hari)': d.totalCuti,
-        'Total Izin (Hari)': d.totalIzin,
-        'Total Sakit (Hari)': d.totalSakit,
-        'Total Jam Lembur': d.totalOtHours.toFixed(1),
-        'Total Kompensasi Lembur (Rp)': d.totalOtPay,
-        'Rata-rata Kehadiran (%)': `${d.avgRate}%`,
+        'Nama Kelompok': g.groupName,
+        'Kode Kelompok': g.groupCode,
+        'Jumlah Karyawan': g.employeeCount,
+        'Total Hadir': g.totalHadir,
+        'Total Terlambat': g.totalTelat,
+        'Total Menit Telat': g.totalLateMins,
+        'Total Cuti (Hari)': g.totalCuti,
+        'Total Izin (Hari)': g.totalIzin,
+        'Total Sakit (Hari)': g.totalSakit,
+        'Total Jam Lembur': g.groupKey === 'KARYAWAN TETAP' ? '0.0' : g.totalOtHours.toFixed(1),
+        'Total Kompensasi Lembur (Rp)': g.groupKey === 'KARYAWAN TETAP' ? 0 : g.totalOtPay,
+        'Rata-rata Kehadiran (%)': `${g.avgRate}%`,
       }));
-      const wsDiv = XLSX.utils.json_to_sheet(divData);
-      XLSX.utils.book_append_sheet(wb, wsDiv, 'Rekap Per Divisi');
+      const wsGrp = XLSX.utils.json_to_sheet(grpData);
+      XLSX.utils.book_append_sheet(wb, wsGrp, 'Rekap Per Kelompok');
 
       // Sheet 3: Rekap Cuti, Izin & Sakit Realtime
       const leaveData = filteredLeaves.map((l, idx) => ({
@@ -450,7 +468,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
         doc.text(
-          `Periode Bulan: ${selectedMonth} • Divisi: ${selectedDivision === 'all' ? 'Seluruh Divisi' : selectedDivision} • Waktu Cetak: ${new Date().toLocaleDateString('id-ID')} WITA`,
+          `Periode Bulan: ${selectedMonth} • Kelompok: ${selectedGroup === 'all' ? 'Seluruh Kelompok (Shipment, Rumah Tangga, Karyawan Tetap)' : selectedGroup} • Waktu Cetak: ${new Date().toLocaleDateString('id-ID')} WITA`,
           148,
           24,
           { align: 'center' }
@@ -533,28 +551,28 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
 
       if (reportType === 'divisi' || reportType === 'lengkap') {
         if (reportType === 'lengkap') doc.addPage();
-        drawHeader('Rekapitulasi Operasional & Kehadiran Per Divisi');
+        drawHeader('Rekapitulasi Operasional & Kehadiran Per Kelompok');
 
-        const divTableRows = divisionRecap.map((d, i) => [
+        const grpTableRows = groupRecap.map((g, i) => [
           i + 1,
-          d.divisionName,
-          d.divisionCode,
-          `${d.employeeCount} Orang`,
-          `${d.totalHadir} hr`,
-          `${d.totalTelat}x (${d.totalLateMins}m)`,
-          `${d.totalCuti} hr`,
-          `${d.totalIzin} hr`,
-          `${d.totalSakit} hr`,
-          `${d.totalOtHours.toFixed(1)} Jam`,
-          `Rp ${d.totalOtPay.toLocaleString('id-ID')}`,
-          `${d.avgRate}%`,
+          g.groupName,
+          g.groupCode,
+          `${g.employeeCount} Orang`,
+          `${g.totalHadir} hr`,
+          `${g.totalTelat}x (${g.totalLateMins}m)`,
+          `${g.totalCuti} hr`,
+          `${g.totalIzin} hr`,
+          `${g.totalSakit} hr`,
+          g.groupKey === 'KARYAWAN TETAP' ? 'Non-Lembur' : `${g.totalOtHours.toFixed(1)} Jam`,
+          g.groupKey === 'KARYAWAN TETAP' ? 'Rp 0' : `Rp ${g.totalOtPay.toLocaleString('id-ID')}`,
+          `${g.avgRate}%`,
         ]);
 
         autoTable(doc, {
           head: [
             [
               'No',
-              'Nama Divisi',
+              'Kelompok Resmi',
               'Kode',
               'Jml Anggota',
               'Total Hadir',
@@ -567,7 +585,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
               'Rata-rata Disiplin',
             ],
           ],
-          body: divTableRows,
+          body: grpTableRows,
           startY: 35,
           styles: { fontSize: 7.5, cellPadding: 2.2 },
           headStyles: { fillColor: [2, 132, 199] }, // Blue primary
@@ -754,7 +772,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
                 <span>Multi-Dimensional Analytics & Rekapitulasi FRP</span>
               </div>
               <h2 className="text-xl font-bold tracking-tight text-foreground">
-                Rekapitulasi Bulanan, Per Karyawan & Per Divisi
+                Rekapitulasi Bulanan, Per Karyawan & Per Kelompok
               </h2>
               <p className="text-xs text-muted-foreground">
                 Data presensi, cuti, izin, sakit, lembur dan kedisiplinan terkonsolidasi realtime tanpa duplikasi baris.
@@ -805,22 +823,23 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
               />
             </div>
 
-            {/* Division Filter */}
+            {/* Group Filter (3 Official FRP Groups) */}
             <div className="space-y-1">
               <label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                <Building2 className="w-3.5 h-3.5 text-primary" /> Filter Divisi / Departemen
+                <Building2 className="w-3.5 h-3.5 text-primary" /> Filter Kelompok Resmi PT. FRP
               </label>
-              <Select value={selectedDivision} onValueChange={setSelectedDivision}>
+              <Select
+                value={selectedGroup}
+                onValueChange={(v) => setSelectedGroup(v as 'all' | 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP')}
+              >
                 <SelectTrigger className="h-9 text-xs rounded-xl">
-                  <SelectValue placeholder="Pilih Divisi" />
+                  <SelectValue placeholder="Pilih Kelompok" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">Semua Divisi (Konsolidasi Total)</SelectItem>
-                  {divisions.map((d) => (
-                    <SelectItem key={d.id || d.name} value={d.name}>
-                      {d.name}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value="all">Semua Kelompok (Konsolidasi Total)</SelectItem>
+                  <SelectItem value="SHIPMENT">Shipment (FR07034–FR07080)</SelectItem>
+                  <SelectItem value="RUMAH TANGGA">Rumah Tangga (FR07001–FR07033)</SelectItem>
+                  <SelectItem value="KARYAWAN TETAP">Karyawan Tetap (Aslam, Samsi, Takdir)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -916,7 +935,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
                 Tabel Rekapitulasi Operasional ({selectedMonth})
               </CardTitle>
               <CardDescription className="text-xs">
-                Pilih tampilan rekapitulasi terkonsolidasi per karyawan, per divisi, data cuti/lembur, atau audit log.
+                Pilih tampilan rekapitulasi terkonsolidasi per karyawan, per kelompok (Shipment, Rumah Tangga, Karyawan Tetap), data cuti/lembur, atau audit log.
               </CardDescription>
             </div>
 
@@ -942,7 +961,7 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                Rekap Per Divisi ({divisionRecap.length})
+                Rekap Per Kelompok ({groupRecap.length})
               </button>
               <button
                 type="button"
@@ -1060,14 +1079,14 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 2: REKAP PER DIVISI (1 BARIS PER DIVISI) */}
+          {/* TAB 2: REKAP PER KELOMPOK (3 KELOMPOK RESMI PT FRP) */}
           {activeTableTab === 'divisi' && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-muted/40 text-muted-foreground font-semibold border-b border-border">
                   <tr>
                     <th className="py-2.5 px-3 w-10 text-center">No</th>
-                    <th className="py-2.5 px-3">Nama Divisi / Departemen</th>
+                    <th className="py-2.5 px-3">Kelompok Resmi</th>
                     <th className="py-2.5 px-3">Kode</th>
                     <th className="py-2.5 px-3 text-center">Jml Karyawan</th>
                     <th className="py-2.5 px-3 text-center">Total Hadir</th>
@@ -1080,47 +1099,58 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {divisionRecap.map((d, idx) => (
-                    <tr key={d.divisionName} className="hover:bg-muted/20 transition-colors">
+                  {groupRecap.map((g, idx) => (
+                    <tr key={g.groupKey} className="hover:bg-muted/20 transition-colors">
                       <td className="py-2.5 px-3 text-center font-mono text-[11px] text-muted-foreground">
                         {idx + 1}
                       </td>
-                      <td className="py-2.5 px-3 font-semibold text-foreground">
-                        {d.divisionName}
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold text-foreground">{g.groupName}</div>
+                        <div className="text-[10px] text-muted-foreground">{g.groupDesc}</div>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground">
-                        {d.divisionCode}
+                        {g.groupCode}
                       </td>
                       <td className="py-2.5 px-3 text-center font-semibold text-primary">
-                        {d.employeeCount} Orang
+                        {g.employeeCount} Orang
                       </td>
                       <td className="py-2.5 px-3 text-center font-medium text-emerald-600">
-                        {d.totalHadir}
+                        {g.totalHadir}
                       </td>
                       <td className="py-2.5 px-3 text-center">
-                        {d.totalTelat > 0 ? (
+                        {g.totalTelat > 0 ? (
                           <Badge variant="outline" className="bg-amber-500/10 text-amber-600 border-amber-500/30 text-[10px]">
-                            {d.totalTelat}x ({d.totalLateMins}m)
+                            {g.totalTelat}x ({g.totalLateMins}m)
                           </Badge>
                         ) : (
                           '-'
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-center">
-                        {d.totalCuti} hr
+                        {g.totalCuti} hr
                       </td>
                       <td className="py-2.5 px-3 text-center">
-                        {d.totalIzin + d.totalSakit} hr
+                        {g.totalIzin + g.totalSakit} hr
                       </td>
                       <td className="py-2.5 px-3 text-center font-medium text-sky-600">
-                        {d.totalOtHours > 0 ? `${d.totalOtHours.toFixed(1)} Jam` : '-'}
+                        {g.groupKey === 'KARYAWAN TETAP' ? (
+                          <span className="text-muted-foreground text-[11px]">Non-Lembur</span>
+                        ) : g.totalOtHours > 0 ? (
+                          `${g.totalOtHours.toFixed(1)} Jam`
+                        ) : (
+                          '-'
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono text-[11px]">
-                        {d.totalOtPay > 0 ? `Rp ${d.totalOtPay.toLocaleString('id-ID')}` : '-'}
+                        {g.groupKey === 'KARYAWAN TETAP'
+                          ? 'Rp 0'
+                          : g.totalOtPay > 0
+                            ? `Rp ${g.totalOtPay.toLocaleString('id-ID')}`
+                            : '-'}
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <Badge variant="outline" className="bg-primary/10 text-primary border-primary/30">
-                          {d.avgRate}%
+                          {g.avgRate}%
                         </Badge>
                       </td>
                     </tr>
@@ -1496,9 +1526,9 @@ export const HrmOverallAnalyticsTab: React.FC = () => {
                 {pdfReportType === 'divisi' && <div className="w-2 h-2 rounded-full bg-primary" />}
               </div>
               <div className="space-y-0.5">
-                <p className="font-bold text-foreground">2. Rekapitulasi Per Divisi / Departemen</p>
+                <p className="font-bold text-foreground">2. Rekapitulasi Per Kelompok (Shipment, Rumah Tangga, Tetap)</p>
                 <p className="text-[11px] text-muted-foreground">
-                  Konsolidasi kehadiran per divisi: Jml Anggota, Total Hadir, Keterlambatan, Cuti/Sakit, dan Rata-rata Kedisiplinan.
+                  Konsolidasi kehadiran per kelompok resmi PT. FRP: Jml Anggota, Total Hadir, Keterlambatan, Cuti/Sakit, dan Rata-rata Kedisiplinan.
                 </p>
               </div>
             </label>

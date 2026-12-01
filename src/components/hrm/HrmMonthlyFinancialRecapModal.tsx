@@ -425,48 +425,47 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
     });
   }, [officialEmps, normalizedOvertimes, schedules, attendances, leaves, todayStr, selectedMonth, arrearsMonth, selectedMonthLabel]);
 
-  // ─── 2. REKAPAN LEMBUR & KINERJA PER DIVISI ───
+  // ─── 2. REKAPAN LEMBUR & KINERJA PER KELOMPOK (3 KELOMPOK RESMI PT FRP) ───
   const divisionRecap = useMemo(() => {
-    const map = new Map<string, {
-      divisionName: string;
-      opGroup: string;
-      totalEmployees: number;
-      hadirSum: number;
-      telatSum: number;
-      overtimeEmployeeCount: number;
-      totalSpklCount: number;
-      totalHours: number;
-      totalPay: number;
-    }>();
+    const GROUP_DEFS: Array<{ key: 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP'; label: string }> = [
+      { key: 'SHIPMENT', label: 'Shipment (FR07034–FR07080)' },
+      { key: 'RUMAH TANGGA', label: 'Rumah Tangga (FR07001–FR07033)' },
+      { key: 'KARYAWAN TETAP', label: 'Karyawan Tetap (Aslam, Samsi, Takdir)' },
+    ];
 
-    employeeFinancialList.forEach((emp) => {
-      const div = emp.divisionName || 'Operasional Lapangan';
-      if (!map.has(div)) {
-        map.set(div, {
-          divisionName: div,
-          opGroup: emp.opGroup,
-          totalEmployees: 0,
-          hadirSum: 0,
-          telatSum: 0,
-          overtimeEmployeeCount: 0,
-          totalSpklCount: 0,
-          totalHours: 0,
-          totalPay: 0,
-        });
-      }
-      const entry = map.get(div)!;
-      entry.totalEmployees += 1;
-      entry.hadirSum += emp.hadirCount;
-      entry.telatSum += emp.telatCount;
-      if (emp.monthOtHours > 0) {
-        entry.overtimeEmployeeCount += 1;
-        entry.totalSpklCount += emp.spklCount;
-        entry.totalHours += emp.monthOtHours;
-        entry.totalPay += emp.monthOtPay;
-      }
+    return GROUP_DEFS.map((grp) => {
+      const members = employeeFinancialList.filter((emp) => emp.opGroup === grp.key);
+      const isNonOt = grp.key === 'KARYAWAN TETAP';
+      let hadirSum = 0;
+      let telatSum = 0;
+      let overtimeEmployeeCount = 0;
+      let totalSpklCount = 0;
+      let totalHours = 0;
+      let totalPay = 0;
+
+      members.forEach((emp) => {
+        hadirSum += emp.hadirCount;
+        telatSum += emp.telatCount;
+        if (!isNonOt && emp.monthOtHours > 0) {
+          overtimeEmployeeCount += 1;
+          totalSpklCount += emp.spklCount;
+          totalHours += emp.monthOtHours;
+          totalPay += emp.monthOtPay;
+        }
+      });
+
+      return {
+        divisionName: grp.label,
+        opGroup: grp.key,
+        totalEmployees: members.length,
+        hadirSum,
+        telatSum,
+        overtimeEmployeeCount,
+        totalSpklCount,
+        totalHours: Number(totalHours.toFixed(1)),
+        totalPay,
+      };
     });
-
-    return Array.from(map.values()).sort((a, b) => b.totalPay - a.totalPay);
   }, [employeeFinancialList]);
 
   // Filter list karyawan sesuai pencarian dan grup
@@ -775,31 +774,31 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
       const ws4 = XLSX.utils.json_to_sheet(sheet4Rows);
       XLSX.utils.book_append_sheet(workbook, ws4, 'Remunerasi_Gaji_Bersih');
 
-      // Sheet 5: Rekapan Nominal Lembur Per Divisi
+      // Sheet 5: Rekapan Nominal Lembur Per Kelompok (Shipment, Rumah Tangga, Karyawan Tetap)
       const sheet5Rows = divisionRecap.map((d, idx) => ({
         No: idx + 1,
-        'Nama Divisi / Pos': d.divisionName,
+        'Kelompok Resmi': d.divisionName,
         'Grup Operasional': getOpGroupFullLabel(d.opGroup),
         'Total Personil': d.totalEmployees,
-        'Karyawan Lembur': d.overtimeEmployeeCount,
-        'Frekuensi SPKL': `${d.totalSpklCount}x`,
-        'Total Jam Lembur': d.totalHours,
-        'Total Nominal Lembur (Rp)': d.totalPay,
-        'Rata-rata Per Personil (Rp)': d.totalEmployees > 0 ? Math.round(d.totalPay / d.totalEmployees) : 0,
+        'Karyawan Lembur': d.opGroup === 'KARYAWAN TETAP' ? 0 : d.overtimeEmployeeCount,
+        'Frekuensi SPKL': d.opGroup === 'KARYAWAN TETAP' ? 'Non-Lembur' : `${d.totalSpklCount}x`,
+        'Total Jam Lembur': d.opGroup === 'KARYAWAN TETAP' ? 0 : d.totalHours,
+        'Total Nominal Lembur (Rp)': d.opGroup === 'KARYAWAN TETAP' ? 0 : d.totalPay,
+        'Rata-rata Per Personil (Rp)': d.totalEmployees > 0 && d.opGroup !== 'KARYAWAN TETAP' ? Math.round(d.totalPay / d.totalEmployees) : 0,
       }));
       sheet5Rows.push({
         No: '' as any,
-        'Nama Divisi / Pos': 'TOTAL PERUSAHAAN',
+        'Kelompok Resmi': 'TOTAL PERUSAHAAN',
         'Grup Operasional': `${employeeFinancialList.length} Personil Sah (80 Lembur + 3 Tetap)`,
         'Total Personil': employeeFinancialList.length,
         'Karyawan Lembur': summary.employeesWithOtCount,
         'Frekuensi SPKL': `${summary.totalSpklCount}x`,
         'Total Jam Lembur': summary.totalOtHours,
         'Total Nominal Lembur (Rp)': summary.totalOtPay,
-        'Rata-rata Per Personil (Rp)': Math.round(summary.totalOtPay / employeeFinancialList.length),
+        'Rata-rata Per Personil (Rp)': employeeFinancialList.length > 0 ? Math.round(summary.totalOtPay / employeeFinancialList.length) : 0,
       });
       const ws5 = XLSX.utils.json_to_sheet(sheet5Rows);
-      XLSX.utils.book_append_sheet(workbook, ws5, 'Rekapan_Per_Divisi');
+      XLSX.utils.book_append_sheet(workbook, ws5, 'Rekapan_Per_Kelompok');
 
       const filename = `Rekapitulasi_Bulanan_Lengkap_PT_FRP_${selectedMonth}.xlsx`;
       XLSX.writeFile(workbook, filename);
@@ -975,11 +974,11 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
 
         doc.save(`Rekapitulasi_Gaji_Bersih_FRP_${selectedMonth}.pdf`);
       } else if (activeTab === 'division_overtime') {
-        doc.text(`REKAPAN REALISASI LEMBUR & PERSONIL PER DIVISI - ${selectedMonthLabel.toUpperCase()}`, 14, 18);
+        doc.text(`REKAPAN REALISASI LEMBUR & PERSONIL PER KELOMPOK - ${selectedMonthLabel.toUpperCase()}`, 14, 18);
         doc.setFontSize(7.5);
         doc.text(`Total Realisasi: Rp ${summary.totalOtPay.toLocaleString('id-ID')} • Budget Efektif: Rp 69.000.000 • Tanggal Cetak: ${todayStr}`, 14, 22);
 
-        const headers = [['No', 'Nama Divisi / Pos', 'Grup', 'Total Personil', 'Personil Lembur', 'Frekuensi SPKL', 'Total Jam', 'Total Nominal Lembur (Rp)', 'Rata-rata/Org']];
+        const headers = [['No', 'Kelompok Resmi', 'Grup', 'Total Personil', 'Personil Lembur', 'Frekuensi SPKL', 'Total Jam', 'Total Nominal Lembur (Rp)', 'Rata-rata/Org']];
         const body = filteredDivisions.map((d, idx) => [
           idx + 1,
           d.divisionName,
@@ -1216,7 +1215,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
               }`}
             >
               <Building2 className="w-3.5 h-3.5" />
-              5. Rekap Divisi
+              5. Rekap Kelompok
             </button>
           </div>
         </DialogHeader>
@@ -1981,7 +1980,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* TAB 5: REKAPAN LEMBUR & PERSONIL PER DIVISI */}
+          {/* TAB 5: REKAPAN LEMBUR & PERSONIL PER KELOMPOK (3 KELOMPOK RESMI PT FRP) */}
           {activeTab === 'division_overtime' && (
             <div className="rounded-xl border border-border bg-card overflow-hidden">
               <div className="overflow-x-auto max-h-[48vh]">
@@ -1989,8 +1988,8 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                   <TableHeader className="bg-indigo-500/10 sticky top-0 z-10">
                     <TableRow className="text-[11px] font-semibold text-muted-foreground border-b border-border">
                       <TableHead className="w-10 text-center">#</TableHead>
-                      <TableHead className="min-w-[180px]">Nama Divisi / Pos Penugasan</TableHead>
-                      <TableHead className="min-w-[120px]">Grup Operasional</TableHead>
+                      <TableHead className="min-w-[180px]">Kelompok Resmi PT. FRP</TableHead>
+                      <TableHead className="min-w-[120px]">Kategori</TableHead>
                       <TableHead className="min-w-[100px] text-center">Total Personil</TableHead>
                       <TableHead className="min-w-[110px] text-center">Personil Lembur</TableHead>
                       <TableHead className="min-w-[100px] text-center">Frekuensi SPKL</TableHead>
@@ -2003,7 +2002,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                     {filteredDivisions.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={9} className="py-8 text-center text-muted-foreground text-xs">
-                          Tidak ada data divisi yang cocok.
+                          Tidak ada data kelompok yang cocok.
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -2027,19 +2026,23 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                             {d.totalEmployees} Orang
                           </TableCell>
                           <TableCell className="text-center font-mono font-bold text-xs text-amber-600 dark:text-amber-400">
-                            {d.overtimeEmployeeCount} Orang
+                            {d.opGroup === 'KARYAWAN TETAP' ? '-' : `${d.overtimeEmployeeCount} Orang`}
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">
-                            {d.totalSpklCount}x SPKL
+                            {d.opGroup === 'KARYAWAN TETAP' ? (
+                              <span className="text-muted-foreground">Non-Lembur</span>
+                            ) : (
+                              `${d.totalSpklCount}x SPKL`
+                            )}
                           </TableCell>
                           <TableCell className="text-center font-mono font-bold text-xs text-foreground">
-                            {d.totalHours} Jam
+                            {d.opGroup === 'KARYAWAN TETAP' ? '0 Jam' : `${d.totalHours} Jam`}
                           </TableCell>
                           <TableCell className="text-right font-mono font-bold text-xs text-emerald-600 dark:text-emerald-400">
-                            Rp {d.totalPay.toLocaleString('id-ID')}
+                            Rp {(d.opGroup === 'KARYAWAN TETAP' ? 0 : d.totalPay).toLocaleString('id-ID')}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                            Rp {(d.totalEmployees > 0 ? Math.round(d.totalPay / d.totalEmployees) : 0).toLocaleString('id-ID')}
+                            Rp {(d.totalEmployees > 0 && d.opGroup !== 'KARYAWAN TETAP' ? Math.round(d.totalPay / d.totalEmployees) : 0).toLocaleString('id-ID')}
                           </TableCell>
                         </TableRow>
                       ))
@@ -2051,7 +2054,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
               {/* Footer Summary Bar */}
               <div className="p-3 bg-muted/40 border-t border-border flex flex-col sm:flex-row items-center justify-between text-xs gap-2">
                 <span className="text-muted-foreground font-medium">
-                  Total Divisi: <strong className="text-foreground">{filteredDivisions.length} Divisi</strong> • Total Personil: <strong className="text-foreground">{filteredDivisions.reduce((s, d) => s + d.totalEmployees, 0)} Orang</strong>
+                  Total Kelompok: <strong className="text-foreground">{filteredDivisions.length} Kelompok</strong> • Total Personil: <strong className="text-foreground">{filteredDivisions.reduce((s, d) => s + d.totalEmployees, 0)} Orang</strong>
                 </span>
                 <div className="flex items-center gap-4 font-mono font-bold text-xs">
                   <span>Total Jam Lembur: <span className="text-foreground">{filteredDivisions.reduce((s, d) => s + d.totalHours, 0)} Jam</span></span>

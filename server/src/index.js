@@ -16,6 +16,11 @@ import {
   generateBackendPayrollForPeriod,
   buildShipmentCostControlRadar,
 } from './frpLeaveOvertimeSync.js';
+import {
+  rolloverMonthSchedules,
+  ensureMonthRosterContinuity,
+  shiftYearMonth,
+} from './rosterContinuityEngine.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -799,7 +804,7 @@ app.get('/api/sync/bootstrap', async (req, res) => {
         LEFT JOIN hrm_profiles p ON o.user_id = p.id
         LEFT JOIN hrm_divisions d ON p.division_id = d.id
         LEFT JOIN hrm_profiles ap ON o.approved_by = ap.id
-        ORDER BY o.date DESC, o.created_at DESC LIMIT 200
+        ORDER BY o.date DESC, o.created_at DESC LIMIT 2000
       `),
       pool.query('SELECT * FROM hrm_payroll_settings LIMIT 1'),
       pool.query(`
@@ -5355,6 +5360,8 @@ app.get('/api/payroll/slips', async (req, res) => {
         p.full_name as employee_name,
         p.nip as employee_nip,
         p.email as employee_email,
+        p.division_id as division_id,
+        COALESCE(p.operational_group, 'SHIPMENT') as operational_group,
         d.name as division_name,
         COALESCE(sp.bank_name, 'Bank Mandiri') as bank_name,
         COALESCE(sp.bank_account_number, '-') as bank_account_number,
@@ -11315,7 +11322,7 @@ app.get('/api/overtime', async (req, res) => {
     if (conditions.length > 0) {
       query += ' WHERE ' + conditions.join(' AND ');
     }
-    query += ' ORDER BY o.date DESC, o.created_at DESC LIMIT 1000';
+    query += ' ORDER BY o.date DESC, o.created_at DESC LIMIT 5000';
     const result = await pool.query(query, params);
     res.json({ success: true, data: result.rows });
   } catch (err) {
@@ -16036,6 +16043,25 @@ app.get('/api/analytics/self', async (req, res) => {
 
 // ─── EMPLOYEE SHIFT SCHEDULES API ─────────────────────────────────────────
 
+// POST /api/employee-schedules/rollover-month - Sambung ulang jadwal shift lintas bulan secara matematis (tanpa menimpa Cuti/Pengganti)
+app.post('/api/employee-schedules/rollover-month', async (req, res) => {
+  try {
+    const { sourceMonth, targetMonth, forceOverwrite } = req.body || {};
+    if (!sourceMonth || !targetMonth) {
+      return res.status(400).json({ success: false, error: 'sourceMonth dan targetMonth wajib diisi (YYYY-MM)' });
+    }
+    const result = await rolloverMonthSchedules(pool, {
+      sourceMonth: String(sourceMonth),
+      targetMonth: String(targetMonth),
+      forceOverwrite: Boolean(forceOverwrite),
+    });
+    res.json({ success: true, data: result });
+  } catch (err) {
+    console.error('[Rollover Month Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // GET /api/employee-schedules - Retrieve scheduled shifts with optional filters
 app.get('/api/employee-schedules', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -16043,6 +16069,12 @@ app.get('/api/employee-schedules', async (req, res) => {
   res.setHeader('Expires', '0');
   const { month, year, divisionId, userId, date } = req.query;
   try {
+    // Auto-rollover bersambung: jika bulan yang diminta belum lengkap, otomatis sambung dari bulan sebelumnya
+    if (month && /^\d{4}-\d{2}$/.test(String(month))) {
+      await ensureMonthRosterContinuity(pool, String(month));
+    } else if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+      await ensureMonthRosterContinuity(pool, String(date).slice(0, 7));
+    }
     let query = `
       SELECT 
         s.id,
@@ -16535,6 +16567,304 @@ app.post('/api/attendances/manual-entry', async (req, res) => {
   } catch (err) {
     console.error('Manual attendance entry error:', err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ─── BULK TRANSACTIONAL IMPORT: REKAP SPL MULTIPLIER MATRIX (.xlsx) ──────────
+app.post('/api/spl-matrix/import', async (req, res) => {
+  const {
+    month,
+    importAttendance = true,
+    importOvertime = true,
+    replaceMonthOvertimes = false,
+    attendances = [],
+    overtimes = [],
+    importedByName = 'Super Administrator',
+  } = req.body || {};
+
+  if (!month || !/^\d{4}-\d{2}$/.test(String(month))) {
+    return res.status(400).json({ success: false, error: 'Format bulan wajib YYYY-MM (misal: 2026-10)' });
+  }
+
+  const attList = Array.isArray(attendances) ? attendances : [];
+  const otList = Array.isArray(overtimes) ? overtimes : [];
+
+  if ((!importAttendance || attList.length === 0) && (!importOvertime || otList.length === 0)) {
+    return res.status(400).json({ success: false, error: 'Tidak ada data presensi maupun lembur yang akan diimpor.' });
+  }
+
+  const userIdSet = new Set();
+  attList.forEach((a) => { if (a?.userId) userIdSet.add(String(a.userId)); });
+  otList.forEach((o) => { if (o?.userId) userIdSet.add(String(o.userId)); });
+  const allUserIds = Array.from(userIdSet);
+
+  if (allUserIds.length === 0) {
+    return res.status(400).json({ success: false, error: 'Daftar karyawan valid kosong.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // 1. Fetch profil lengkap semua karyawan yang terlibat dalam 1 query
+    const profRes = await client.query(`
+      SELECT p.id, p.full_name, p.nip, p.email, p.operational_group,
+             COALESCE(d.name, p.division_name, 'Umum') AS division_name,
+             sp.hourly_overtime_rate, sp.base_salary
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON p.division_id = d.id
+      LEFT JOIN hrm_payroll_salary_profiles sp ON sp.user_id = p.id
+      WHERE p.id = ANY($1::uuid[])
+    `, [allUserIds]);
+
+    const profileMap = new Map();
+    profRes.rows.forEach((r) => profileMap.set(String(r.id), r));
+
+    const summary = {
+      insertedAttendances: 0,
+      updatedAttendances: 0,
+      insertedOvertimes: 0,
+      updatedOvertimes: 0,
+      deletedOvertimes: 0,
+      skippedPermanentOvertimes: 0,
+      skippedUnknownUsers: 0,
+      affectedUsersCount: 0,
+    };
+    const affectedUsers = new Set();
+    const affectedAttUsers = new Set();
+
+    // 2. Proses Presensi Harian (Upsert)
+    if (importAttendance && attList.length > 0) {
+      const nonWorkingStatuses = ['off', 'libur', 'cuti', 'annual_leave', 'izin', 'permission', 'sakit', 'sick', 'alfa', 'alpha', 'mangkir'];
+      const seenAttKeys = new Set();
+
+      for (const item of attList) {
+        const uid = String(item?.userId || '');
+        const attDate = String(item?.attendanceDate || '').slice(0, 10);
+        if (!uid || !attDate.startsWith(month) || !profileMap.has(uid)) {
+          if (!profileMap.has(uid)) summary.skippedUnknownUsers++;
+          continue;
+        }
+        const dedupKey = `${uid}|${attDate}`;
+        if (seenAttKeys.has(dedupKey)) continue;
+        seenAttKeys.add(dedupKey);
+
+        const rawStatus = String(item.status || 'hadir').toLowerCase().trim();
+        const canonicalStatus =
+          rawStatus === 'annual_leave' || rawStatus === 'ct' ? 'cuti'
+          : rawStatus === 'libur' || rawStatus === '0' ? 'off'
+          : rawStatus === 'permission' || rawStatus === 'i' ? 'izin'
+          : rawStatus === 'sick' || rawStatus === 's' || rawStatus === 'sk' ? 'sakit'
+          : rawStatus === 'alpha' || rawStatus === 'a' || rawStatus === 'mangkir' ? 'alfa'
+          : rawStatus === '1' || rawStatus === 'present' ? 'hadir'
+          : rawStatus;
+
+        const isNonWorking = nonWorkingStatuses.includes(canonicalStatus);
+        const finalClockIn = isNonWorking ? null : '07:30:00';
+        const finalClockOut = isNonWorking ? null : '15:30:00';
+        const manualNotes = item.notes || `Impor Excel Rekap SPL (${month}) oleh ${importedByName}`;
+
+        const existingAtt = await client.query(
+          `SELECT id FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
+          [uid, attDate]
+        );
+
+        if (existingAtt.rows.length > 0) {
+          await client.query(`
+            UPDATE hrm_attendances
+            SET status = $1,
+                clock_in = $2,
+                clock_out = $3,
+                notes = $4,
+                late_minutes = 0,
+                is_verified = true,
+                is_locked = false,
+                is_perimeter_breached = false,
+                updated_at = NOW()
+            WHERE id = $5
+          `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, existingAtt.rows[0].id]);
+          summary.updatedAttendances++;
+        } else {
+          await client.query(`
+            INSERT INTO hrm_attendances (
+              user_id, attendance_date, status, clock_in, clock_out, notes, late_minutes,
+              is_verified, is_locked, is_perimeter_breached, created_at, updated_at
+            ) VALUES ($1, $2::date, $3, $4, $5, $6, 0, true, false, false, NOW(), NOW())
+          `, [uid, attDate, canonicalStatus, finalClockIn, finalClockOut, manualNotes]);
+          summary.insertedAttendances++;
+        }
+
+        affectedUsers.add(uid);
+        affectedAttUsers.add(uid);
+      }
+
+      // Sinkronisasi ulang used_leave_days untuk user yang presensinya berubah
+      for (const uid of affectedAttUsers) {
+        await recalculateUserLeaveUsedDays(client, uid);
+      }
+    }
+
+    // 3. Proses Lembur Matriks SPL (dengan Guard 3 Karyawan Tetap + Upsert/Replace)
+    if (importOvertime && otList.length > 0) {
+      const eligibleOtUserIds = new Set();
+      for (const item of otList) {
+        const uid = String(item?.userId || '');
+        const prof = profileMap.get(uid);
+        if (!prof) continue;
+        const isPermanent = isExemptFieldOfficer(prof) || String(prof.operational_group || '').toUpperCase() === 'KARYAWAN TETAP';
+        if (!isPermanent) eligibleOtUserIds.add(uid);
+      }
+
+      // Opsional: Mode Replace Penuh Bulan Ini untuk karyawan yang ada di file Excel
+      if (replaceMonthOvertimes && eligibleOtUserIds.size > 0) {
+        const monthStart = `${month}-01`;
+        const delRes = await client.query(`
+          DELETE FROM hrm_overtime_records
+          WHERE user_id = ANY($1::uuid[])
+            AND date >= $2::date
+            AND date < ($2::date + INTERVAL '1 month')
+        `, [Array.from(eligibleOtUserIds), monthStart]);
+        summary.deletedOvertimes = delRes.rowCount || 0;
+      }
+
+      const seenOtKeys = new Set();
+      for (const item of otList) {
+        const uid = String(item?.userId || '');
+        const otDate = String(item?.date || '').slice(0, 10);
+        const duration = Number(item?.durationHours || 0);
+        if (!uid || !otDate.startsWith(month) || duration <= 0) continue;
+
+        const prof = profileMap.get(uid);
+        if (!prof) {
+          summary.skippedUnknownUsers++;
+          continue;
+        }
+
+        // GUARD KERAS: 3 Karyawan Tetap Pimpinan DILARANG memiliki lembur
+        const isPermanent = isExemptFieldOfficer(prof) || String(prof.operational_group || '').toUpperCase() === 'KARYAWAN TETAP';
+        if (isPermanent) {
+          summary.skippedPermanentOvertimes++;
+          continue;
+        }
+
+        const rawRowKey = String(item.rowKey || 'm2r').toLowerCase();
+        const validRowKey = ['m15', 'm2w', 'm2r', 'm3', 'm4'].includes(rawRowKey) ? rawRowKey : 'm2r';
+        const dedupKey = `${uid}|${otDate}|${validRowKey}`;
+        if (seenOtKeys.has(dedupKey)) continue;
+        seenOtKeys.add(dedupKey);
+
+        const mult =
+          validRowKey === 'm15' ? 1.5
+          : validRowKey === 'm3' ? 3.0
+          : validRowKey === 'm4' ? 4.0
+          : 2.0;
+
+        const isHolidayOrRelief = Boolean(item.isWeekendHoliday || validRowKey === 'm2r' || validRowKey === 'm3' || validRowKey === 'm4');
+
+        // Hitung tarif resmi per jam (sinkron dengan /admin/payroll: base_salary / 173)
+        const baseSalary = Number(prof.base_salary || 4045050);
+        const overrideRate = Number(prof.hourly_overtime_rate || 0);
+        const officialRate = overrideRate > 0 ? Math.round(overrideRate) : Math.round(baseSalary / 173);
+
+        // Angka pada sel baris pengali Matriks SPL ([M15]/[M2W]/[M2R]/[M3]/[M4]) sudah merupakan jam netto per tier pengali
+        // sehingga langsung dikalikan pengalinya agar 100% sinkron antara Lampiran I, Lampiran II, dan Database.
+        const effectiveHours = duration;
+        const paidHours = Number((effectiveHours * mult).toFixed(2));
+        const compensation = Math.round(paidHours * officialRate);
+
+        const rowTag = `[${validRowKey.toUpperCase()}]`;
+        const defaultDesc =
+          validRowKey === 'm15' ? 'Kelebihan Jam Shift Reguler (Jam ke-1)'
+          : validRowKey === 'm2w' ? 'Kelebihan Jam Shift Reguler (Jam ke-2 dst)'
+          : validRowKey === 'm2r' ? 'Tugas Pengganti Pos Resmi / Relief'
+          : validRowKey === 'm3' ? 'Lembur Hari Libur Resmi Jam Ke-8'
+          : 'Lembur Hari Libur Resmi Jam Ke-9+';
+        const finalDesc = (item.taskDescription && String(item.taskDescription).trim()) || defaultDesc;
+        const finalApprovalNotes = `${rowTag} Diimpor via Excel Rekap SPL oleh ${importedByName}`;
+
+        const endHour = Math.min(23, 7 + Math.floor(duration));
+        const endMin = duration % 1 !== 0 ? '30' : '00';
+        const startTime = '07:30:00';
+        const endTime = `${String(endHour).padStart(2, '0')}:${endMin}:00`;
+
+        // Cek apakah sudah ada record untuk user + tanggal + tier pengali yang sama
+        let existingId = null;
+        if (!replaceMonthOvertimes) {
+          const exRes = await client.query(`
+            SELECT id
+            FROM hrm_overtime_records
+            WHERE user_id = $1 AND date = $2::date
+              AND status IN ('pending', 'approved')
+              AND (
+                COALESCE(approval_notes, '') ILIKE '%' || $3 || '%'
+                OR (
+                  COALESCE(approval_notes, '') !~* '\\[(M15|M2W|M2R|M3|M4)\\]'
+                  AND ABS(COALESCE(rate_multiplier, 0)::numeric - $4::numeric) < 0.01
+                )
+              )
+            ORDER BY (CASE WHEN status = 'approved' THEN 1 ELSE 2 END), created_at DESC
+            LIMIT 1
+          `, [uid, otDate, rowTag, mult]);
+          if (exRes.rows.length > 0) {
+            existingId = exRes.rows[0].id;
+          }
+        }
+
+        if (existingId) {
+          await client.query(`
+            UPDATE hrm_overtime_records
+            SET start_time = $1,
+                end_time = $2,
+                scheduled_end_time = $3,
+                duration_hours = $4,
+                approved_hours = $5,
+                task_description = $6,
+                rate_applied = $7,
+                compensation_amount = $8,
+                status = 'approved',
+                overtime_phase = 'completed',
+                approved_by_name = $9,
+                approval_notes = $10,
+                rate_multiplier = $11,
+                updated_at = NOW()
+            WHERE id = $12
+          `, [startTime, endTime, endTime, duration, duration, finalDesc, officialRate, compensation, importedByName, finalApprovalNotes, mult, existingId]);
+          summary.updatedOvertimes++;
+        } else {
+          await client.query(`
+            INSERT INTO hrm_overtime_records (
+              user_id, date, start_time, end_time, scheduled_end_time,
+              duration_hours, approved_hours, task_description, rate_applied,
+              compensation_amount, status, overtime_phase, approved_by_name,
+              approval_notes, rate_multiplier
+            ) VALUES (
+              $1, $2::date, $3, $4, $5,
+              $6, $7, $8, $9,
+              $10, 'approved', 'completed', $11,
+              $12, $13
+            )
+          `, [uid, otDate, startTime, endTime, endTime, duration, duration, finalDesc, officialRate, compensation, importedByName, finalApprovalNotes, mult]);
+          summary.insertedOvertimes++;
+        }
+
+        affectedUsers.add(uid);
+      }
+    }
+
+    summary.affectedUsersCount = affectedUsers.size;
+    await client.query('COMMIT');
+
+    res.json({
+      success: true,
+      data: summary,
+      message: `Impor SPL ${month} berhasil: ${summary.insertedAttendances + summary.updatedAttendances} presensi & ${summary.insertedOvertimes + summary.updatedOvertimes} lembur tersinkron ke database.`,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[SPL Matrix Bulk Import Error]:', err);
+    res.status(500).json({ success: false, error: err.message || 'Gagal mengimpor data SPL Matrix' });
+  } finally {
+    client.release();
   }
 });
 
@@ -18349,6 +18679,23 @@ async function start() {
     setInterval(() => runAutoMarkMangkirAttendance().catch(() => {}), 30 * 60 * 1000);
     // Jalankan satu kali saat startup
     runAutoMarkMangkirAttendance().catch(() => {});
+
+    // Jalankan auto-rollover jadwal shift bersambung (bulan berjalan N, N+1, N+2) saat startup & tiap 6 jam
+    const runContinuousRosterRolloverJob = async () => {
+      try {
+        const witaNow = new Date(Date.now() + 8 * 3600 * 1000);
+        const curYm = `${witaNow.getUTCFullYear()}-${String(witaNow.getUTCMonth() + 1).padStart(2, '0')}`;
+        const next1 = shiftYearMonth(curYm, 1);
+        const next2 = shiftYearMonth(curYm, 2);
+        await ensureMonthRosterContinuity(pool, curYm);
+        await ensureMonthRosterContinuity(pool, next1);
+        await ensureMonthRosterContinuity(pool, next2);
+      } catch (e) {
+        console.warn('[RosterContinuity Job Warn]:', e.message);
+      }
+    };
+    setInterval(runContinuousRosterRolloverJob, 6 * 60 * 60 * 1000);
+    runContinuousRosterRolloverJob().catch(() => {});
 
     // Jalankan scheduler laporan berkala shift 83 SDM ke Superadmin setiap 1 menit (09:30, 17:30, 00:30 WITA)
     setInterval(checkAndSendScheduledShiftReports, 60 * 1000);

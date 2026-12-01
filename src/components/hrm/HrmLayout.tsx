@@ -335,22 +335,40 @@ export const HrmLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
   const isExecutive = ['pimpinan', 'dirut'].some((r) => currentRole.includes(r));
   const isSpecialDutyUser = isLeadershipSpecialFieldOfficer(user);
-  const visibleNavItems = navItems.filter((item) => {
-    // Pimpinan dan Dirut dibebaskan sepenuhnya dari absensi mandiri dan pengajuan perorangan
-    if (isExecutive && ['/presensi', '/pengajuan', '/riwayat'].includes(item.path)) {
-      return false;
-    }
-    if (!item.roles) return true;
-    if (currentRole === 'superadmin' || currentRole.includes('superadmin')) return true;
-    if (isSpecialDutyUser && ['/admin/approval', '/admin/monitoring', '/admin/lembur'].includes(item.path)) {
-      return true;
-    }
-    return item.roles.some((reqRole) => normalizeRole(reqRole) === currentRole);
-  });
+
+  // Menu Sidebar Eksklusif 7 Menu Khusus Pimpinan / Direktur Utama (Sesuai Mandat Desain UI Pimpinan)
+  const pimpinanNavItems: NavItem[] = [
+    { label: 'Dashboard Utama', path: '/dashboard', icon: LayoutDashboard },
+    { label: 'Monitoring Presensi', path: '/admin/monitoring', icon: UserCheck },
+    { label: 'Laporan (SPL & Time Sheet)', path: '/pimpinan/laporan', icon: FileSpreadsheet },
+    { label: 'Karyawan Hadir', path: '/pimpinan/hadir', icon: CheckCircle2 },
+    { label: 'Karyawan Terlambat', path: '/pimpinan/terlambat', icon: Clock },
+    { label: 'Karyawan Cuti', path: '/pimpinan/cuti', icon: CalendarDays },
+    { label: 'Karyawan Lembur', path: '/pimpinan/lembur', icon: Briefcase },
+  ];
+
+  const visibleNavItems = isExecutive
+    ? pimpinanNavItems
+    : navItems.filter((item) => {
+        if (!item.roles) return true;
+        if (currentRole === 'superadmin' || currentRole.includes('superadmin')) return true;
+        if (isSpecialDutyUser && ['/admin/approval', '/admin/monitoring', '/admin/lembur'].includes(item.path)) {
+          return true;
+        }
+        return item.roles.some((reqRole) => normalizeRole(reqRole) === currentRole);
+      });
 
   // Mobile Bottom Navigation Bar Items (Primary 4 items + "Lainnya" button)
   const getPrimaryMobileItems = () => {
-    if (['superadmin', 'admin', 'hrd', 'pimpinan', 'dirut', 'pengawas', 'korlap', 'kepala_regu', 'kepalaregu'].some((r) => currentRole.includes(r)) || isSpecialDutyUser) {
+    if (isExecutive) {
+      return [
+        { label: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
+        { label: 'Monitoring', path: '/admin/monitoring', icon: UserCheck },
+        { label: 'Laporan', path: '/pimpinan/laporan', icon: FileSpreadsheet },
+        { label: 'Lembur', path: '/pimpinan/lembur', icon: Briefcase },
+      ];
+    }
+    if (['superadmin', 'admin', 'hrd', 'pengawas', 'korlap', 'kepala_regu', 'kepalaregu'].some((r) => currentRole.includes(r)) || isSpecialDutyUser) {
       return [
         { label: 'Beranda', path: '/dashboard', icon: LayoutDashboard },
         { label: 'Monitor', path: '/admin/monitoring', icon: UserCheck },

@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   Printer,
   Download,
+  Upload,
   FileSpreadsheet,
   X,
   Plus,
@@ -27,6 +28,7 @@ import {
 import { api } from '@/services/apiClient';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
+import { HrmSplMatrixImportModal } from './HrmSplMatrixImportModal';
 
 export interface HrmSplMultiplierMatrixModalProps {
   open: boolean;
@@ -37,6 +39,8 @@ export interface HrmSplMultiplierMatrixModalProps {
   leaves: LeaveRequest[];
   initialMonth?: string;
   onDataChanged?: () => void;
+  embedded?: boolean;
+  onMonthChange?: (month: string) => void;
 }
 
 interface CellClickTarget {
@@ -57,6 +61,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   leaves,
   initialMonth = new Date().toISOString().slice(0, 7),
   onDataChanged,
+  embedded = false,
+  onMonthChange,
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
   const [selectedGroup, setSelectedGroup] = useState<'SHIPMENT' | 'RUMAH TANGGA' | 'ALL'>('SHIPMENT');
@@ -168,6 +174,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const [selectedAttStatus, setSelectedAttStatus] = useState<string>('hadir');
   const [attNotes, setAttNotes] = useState<string>('');
   const [isSavingAtt, setIsSavingAtt] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Month & Day Meta
   const [yearNum, monthNum] = useMemo(() => {
@@ -1107,9 +1114,14 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     XLSX.writeFile(wb, `Rekap_SPL_Matrix_${selectedGroup}_${selectedMonth}.xlsx`);
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-[98vw] w-[1500px] max-h-[95vh] rounded-2xl p-0 overflow-y-auto border border-border shadow-2xl">
+  React.useEffect(() => {
+    if (initialMonth && initialMonth !== selectedMonth) {
+      setSelectedMonth(initialMonth);
+    }
+  }, [initialMonth]);
+
+  const innerContent = (
+    <div className={embedded ? 'w-full rounded-2xl border border-border bg-card overflow-hidden shadow-xs' : ''}>
         {/* Top Control Header */}
         <div className="p-4 bg-card border-b border-border flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30 backdrop-blur-md">
           <div className="flex items-center gap-3">
@@ -1189,6 +1201,13 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
               className="h-9 text-xs gap-1.5 rounded-xl font-semibold text-emerald-700 border-emerald-500/40 hover:bg-emerald-50"
             >
               <Download size={14} /> Ekspor Excel (.xlsx)
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => setImportModalOpen(true)}
+              className="h-9 text-xs gap-1.5 rounded-xl font-semibold text-indigo-700 border-indigo-500/40 hover:bg-indigo-50"
+            >
+              <Upload size={14} /> Impor Excel (.xlsx)
             </Button>
             <Button variant="ghost" size="icon" onClick={onClose} className="rounded-xl h-9 w-9">
               <X size={16} />
@@ -1743,6 +1762,32 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {/* Sub-Modal: Impor Excel Rekap SPL Multiplier Matrix */}
+        <HrmSplMatrixImportModal
+          open={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          selectedMonth={selectedMonth}
+          selectedGroup={selectedGroup}
+          allEmployees={employees}
+          groupEmployees={targetEmployees}
+          orgMeta={orgMeta}
+          onImported={() => {
+            fetchLatestMatrixData(selectedMonth);
+            if (typeof onDataChanged === 'function') onDataChanged();
+          }}
+        />
+    </div>
+  );
+
+  if (embedded) {
+    return open ? innerContent : null;
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onClose}>
+      <DialogContent className="max-w-[98vw] w-[1500px] max-h-[95vh] rounded-2xl p-0 overflow-y-auto border border-border shadow-2xl">
+        {innerContent}
       </DialogContent>
     </Dialog>
   );

@@ -3,7 +3,8 @@ import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { hrmService, getTodayDateStr } from '@/services/hrmService';
 import { fieldSentinelService } from '@/services/fieldSentinelService';
 import { api } from '@/services/apiClient';
-import { UserProfile, AttendanceRecord, isOfficialFrEmployee } from '@/types/hrm';
+import { UserProfile, AttendanceRecord, isOfficialFrEmployee, getEmployeeCategoryGroup } from '@/types/hrm';
+import { shiftYearMonth, formatYearMonthId } from '@/lib/frpPayrollCalculations';
 import {
   Briefcase,
   Building2,
@@ -122,6 +123,74 @@ export const HrmPimpinanDashboard: React.FC = () => {
   // Executive Radar Analytics State from Database
   const [radarData, setRadarData] = useState<any>(null);
   const [loadingRadar, setLoadingRadar] = useState(false);
+
+  // Multi-Month Overtime Budget Progress (Bulan Lalu N-1 / Berjalan N / Bulan Depan N+1)
+  const currentYm = getTodayDateStr().slice(0, 7);
+  const [budgetMonthOffset, setBudgetMonthOffset] = useState<-1 | 0 | 1>(0);
+  const budgetTargetYm = shiftYearMonth(currentYm, budgetMonthOffset);
+  const [budgetMonthOts, setBudgetMonthOts] = useState<any[]>([]);
+  const [loadingBudgetMonth, setLoadingBudgetMonth] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingBudgetMonth(true);
+    api
+      .get<{ success: boolean; data: any[] }>(`/overtime?month=${budgetTargetYm}&_t=${Date.now()}`)
+      .then((res) => {
+        if (active && res?.success && Array.isArray(res.data)) {
+          setBudgetMonthOts(res.data);
+        }
+      })
+      .catch(() => {
+        if (active) setBudgetMonthOts([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBudgetMonth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [budgetTargetYm]);
+
+  const multiMonthBudget = React.useMemo(() => {
+    const approved = budgetMonthOts.filter((o) => {
+      const st = String(o.status || '').toLowerCase();
+      return st === 'approved' || st === 'completed';
+    });
+    let shipmentPay = 0;
+    let rtPay = 0;
+    let totalHours = 0;
+    for (const o of approved) {
+      const grp = getEmployeeCategoryGroup({
+        nip: o.userNip || o.user_nip,
+        fullName: o.userName || o.user_name,
+        divisionName: o.division_name || o.divisionName,
+      });
+      if (grp === 'KARYAWAN TETAP') continue;
+      const pay = Number(o.compensation_amount ?? o.compensationAmount ?? o.total_pay ?? o.totalPay ?? 0);
+      totalHours += Number(o.durationHours ?? o.duration_hours ?? 0);
+      if (grp === 'RUMAH TANGGA') rtPay += pay;
+      else shipmentPay += pay;
+    }
+    const shipmentCap = 65_000_000;
+    const rtCap = 4_000_000;
+    const totalCap = shipmentCap + rtCap;
+    const totalPay = shipmentPay + rtPay;
+    return {
+      shipmentPay,
+      shipmentCap,
+      shipmentPct: Math.round((shipmentPay / shipmentCap) * 1000) / 10,
+      rtPay,
+      rtCap,
+      rtPct: Math.round((rtPay / rtCap) * 1000) / 10,
+      totalPay,
+      totalCap,
+      totalPct: Math.round((totalPay / totalCap) * 1000) / 10,
+      totalRemaining: Math.max(0, totalCap - totalPay),
+      totalHours,
+      count: approved.length,
+    };
+  }, [budgetMonthOts]);
 
   // Field Recap Roster State (Individual drill-down)
   const [rosterData, setRosterData] = useState<any[]>([]);
@@ -502,6 +571,115 @@ export const HrmPimpinanDashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* ═══ 2B. EXECUTIVE PROGRES BUDGET LEMBUR MULTI-BULAN (N-1 / N / N+1) + SHORTCUT MENU ═══ */}
+      <Card className="border-border bg-card rounded-2xl shadow-xs overflow-hidden">
+        <CardHeader className="pb-3 border-b border-border/60 bg-gradient-to-r from-indigo-500/5 via-card to-emerald-500/5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-sm sm:text-base font-black flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-indigo-600" />
+                Progres Budget Lembur — {formatYearMonthId(budgetTargetYm)}
+              </CardTitle>
+              <CardDescription className="text-xs mt-0.5">
+                Pantau realisasi dan sisa pagu lembur bulan lalu, bulan berjalan, maupun proyeksi bulan depan secara real-time.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 bg-muted/70 p-1 rounded-xl border border-border text-[11px] font-bold">
+              {(
+                [
+                  { offset: -1 as const, label: `Bulan Lalu (${formatYearMonthId(shiftYearMonth(currentYm, -1), true)})` },
+                  { offset: 0 as const, label: `Berjalan (${formatYearMonthId(currentYm, true)})` },
+                  { offset: 1 as const, label: `Bulan Depan (${formatYearMonthId(shiftYearMonth(currentYm, 1), true)})` },
+                ]
+              ).map((opt) => (
+                <button
+                  key={opt.offset}
+                  type="button"
+                  onClick={() => setBudgetMonthOffset(opt.offset)}
+                  className={`px-3 py-1.5 rounded-lg transition-all ${
+                    budgetMonthOffset === opt.offset
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="p-4 sm:p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {[
+              {
+                title: 'Total Pagu Lembur Sah',
+                used: multiMonthBudget.totalPay,
+                cap: multiMonthBudget.totalCap,
+                pct: multiMonthBudget.totalPct,
+                bar: multiMonthBudget.totalPct > 92 ? 'bg-rose-500' : multiMonthBudget.totalPct > 80 ? 'bg-amber-500' : 'bg-emerald-500',
+                meta: `${multiMonthBudget.count} SPKL • ${multiMonthBudget.totalHours.toFixed(1)} Jam Real`,
+              },
+              {
+                title: 'Shipment (47 Personil)',
+                used: multiMonthBudget.shipmentPay,
+                cap: multiMonthBudget.shipmentCap,
+                pct: multiMonthBudget.shipmentPct,
+                bar: multiMonthBudget.shipmentPct > 92 ? 'bg-rose-500' : multiMonthBudget.shipmentPct > 80 ? 'bg-amber-500' : 'bg-sky-500',
+                meta: 'Pagu Efektif Rp 65 Jt (Target Rp 55–60 Jt)',
+              },
+              {
+                title: 'Rumah Tangga (33 Personil)',
+                used: multiMonthBudget.rtPay,
+                cap: multiMonthBudget.rtCap,
+                pct: multiMonthBudget.rtPct,
+                bar: multiMonthBudget.rtPct > 92 ? 'bg-rose-500' : 'bg-amber-500',
+                meta: 'Pagu Baku Wisma Rp 4 Jt • Tetap: Non-Lembur',
+              },
+            ].map((item) => (
+              <div key={item.title} className="p-3.5 rounded-xl border border-border bg-muted/20 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-foreground">{item.title}</span>
+                  <Badge variant="outline" className="font-mono text-[10.5px] font-black">
+                    {loadingBudgetMonth ? '...' : `${item.pct}%`}
+                  </Badge>
+                </div>
+                <div className="h-2.5 w-full bg-muted rounded-full overflow-hidden">
+                  <div className={`h-full rounded-full transition-all ${item.bar}`} style={{ width: `${Math.min(item.pct, 100)}%` }} />
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono">
+                  <span className="font-bold text-foreground">{fmtRp(item.used)}</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                    Sisa {fmtRp(Math.max(0, item.cap - item.used))}
+                  </span>
+                </div>
+                <p className="text-[10px] text-muted-foreground">{item.meta}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Quick Executive Navigation Pills (Akses Cepat 6 Menu Pimpinan) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-border/60">
+            {[
+              { label: 'Monitoring Presensi', path: '/admin/monitoring', color: 'hover:border-emerald-500/50 text-emerald-700' },
+              { label: 'Laporan SPL & Time Sheet', path: '/pimpinan/laporan', color: 'hover:border-indigo-500/50 text-indigo-700' },
+              { label: 'Karyawan Hadir', path: '/pimpinan/hadir', color: 'hover:border-teal-500/50 text-teal-700' },
+              { label: 'Karyawan Terlambat', path: '/pimpinan/terlambat', color: 'hover:border-amber-500/50 text-amber-700' },
+              { label: 'Karyawan Cuti', path: '/pimpinan/cuti', color: 'hover:border-sky-500/50 text-sky-700' },
+              { label: 'Karyawan Lembur', path: '/pimpinan/lembur', color: 'hover:border-violet-500/50 text-violet-700' },
+            ].map((nav) => (
+              <Link
+                key={nav.path}
+                to={nav.path}
+                className={`flex items-center justify-between px-3 py-2 rounded-xl border border-border bg-card text-[11px] font-bold transition-all ${nav.color}`}
+              >
+                <span className="truncate">{nav.label}</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              </Link>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* ═══ 3. TOP EXECUTIVE KPI METRICS (6-COLUMN DYNAMIC GRID) ═══ */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">

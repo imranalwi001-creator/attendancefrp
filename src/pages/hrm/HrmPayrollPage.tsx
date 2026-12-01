@@ -5,13 +5,11 @@ import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { toast as sonnerToast } from 'sonner';
 import defaultLogo from '@/assets/logo.png';
-import { payrollTaxEngine, PTKP_CATEGORIES, TerCategory } from '@/services/payrollTaxEngine';
 import {
   PayrollPeriod,
   PayrollSlip,
   EmployeeSalaryProfile,
   PayrollSettings,
-  OtherAllowance,
 } from '@/types/hrm';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -75,8 +73,81 @@ import {
   Smartphone,
   Lock,
   BellRing,
+  Ship,
+  Home,
+  UserCheck,
+  ArrowRight,
+  Layers,
 } from 'lucide-react';
 import { HrmSpecialOctoberPayrollReport } from '@/components/hrm/HrmSpecialOctoberPayrollReport';
+import { HrmTimeSheetPdfModal, TimeSheetGroupOption } from '@/components/hrm/HrmTimeSheetPdfModal';
+import {
+  HrmOvertimeArrearsPayrollTab,
+  ArrearsRecapResponse,
+} from '@/components/hrm/superadmin/HrmOvertimeArrearsPayrollTab';
+
+// ─── Operational Group Classification (PT FRP Official 3-Group Standard) ──────
+type FrpGroupKey = 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP';
+
+const PERMANENT_NIPS = new Set(['FRP07065', 'FR07065', 'FR07066', 'FRP07046', 'FR07046']);
+const PERMANENT_NAMES = ['muh aslam faisal', 'la unga samsi', 'takdir'];
+
+function resolveFrpGroup(item: {
+  operationalGroup?: string | null;
+  nip?: string | null;
+  userNip?: string | null;
+  fullName?: string | null;
+  userName?: string | null;
+  divisionName?: string | null;
+}): FrpGroupKey {
+  const raw = String(item.operationalGroup || '').toUpperCase().trim();
+  if (raw === 'KARYAWAN TETAP') return 'KARYAWAN TETAP';
+  if (raw === 'RUMAH TANGGA' || raw === 'WISMA') return 'RUMAH TANGGA';
+  if (raw === 'SHIPMENT') return 'SHIPMENT';
+
+  const nameLower = String(item.fullName || item.userName || '').toLowerCase();
+  if (PERMANENT_NAMES.some((n) => nameLower.includes(n))) return 'KARYAWAN TETAP';
+
+  const cleanNip = String(item.nip || item.userNip || '')
+    .toUpperCase()
+    .replace(/[\s.]/g, '');
+  if (PERMANENT_NIPS.has(cleanNip) && (cleanNip.startsWith('FRP') || nameLower.includes('samsi'))) {
+    return 'KARYAWAN TETAP';
+  }
+  const numMatch = cleanNip.match(/^FR0*(\d+)$/);
+  if (numMatch) {
+    const num = parseInt(numMatch[1], 10);
+    if (num >= 7001 && num <= 7033) return 'RUMAH TANGGA';
+    if (num >= 7034 && num <= 7080) return 'SHIPMENT';
+  }
+  const divLower = String(item.divisionName || '').toLowerCase();
+  if (divLower.includes('wisma') || divLower.includes('rumah tangga') || divLower.includes('kebersihan') || divLower.includes('taman')) {
+    return 'RUMAH TANGGA';
+  }
+  return 'SHIPMENT';
+}
+
+const groupBadge = (grp: FrpGroupKey) => {
+  if (grp === 'SHIPMENT') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/50">
+        Shipment
+      </span>
+    );
+  }
+  if (grp === 'RUMAH TANGGA') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50">
+        Rumah Tangga
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800/50">
+      Tetap
+    </span>
+  );
+};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmtRp = (n: number) =>
@@ -228,20 +299,38 @@ const PrintSlipModal: React.FC<{
 
   if (!slip) return null;
 
-  // Formula exact values matching official template
-  const upahVal = Number(slip.baseSalary || 4045050);
+  // Formula exact values synced with PostgreSQL slip
+  const upahVal = Number(slip.baseSalary || 0);
   const lemburVal = Number(slip.overtimePay || 0);
   const pesangonVal = Number(slip.otherAllowances?.[0]?.amount || 0);
-  const totalPendapatanVal = upahVal + lemburVal + pesangonVal;
+  const totalPendapatanVal = Number(slip.grossIncome || upahVal + lemburVal + pesangonVal);
 
-  const bpjsTkVal = 121351; // Resmi: 3% (121.351)
-  const bpjsKesVal = 40450;  // Resmi: 1% (40.450)
+  const isPermanent = resolveFrpGroup(slip) === 'KARYAWAN TETAP';
+  const bpjsTkVal =
+    slip.bpjsKetenagakerjaan !== undefined
+      ? Number(slip.bpjsKetenagakerjaan || 0)
+      : isPermanent
+      ? 0
+      : Math.round(upahVal * 0.03);
+  const bpjsKesVal =
+    slip.bpjsKesehatan !== undefined
+      ? Number(slip.bpjsKesehatan || 0)
+      : isPermanent
+      ? 0
+      : Math.round(upahVal * 0.01);
   const alpaDays = slip.absentCount || 0;
   const alpaVal = Number(slip.absenceDeduction || 0);
-  const totalPotonganVal = 161802 + alpaVal; // Resmi: Total Potongan BPJS 4% = 161.802
+  const lateVal = Number(slip.lateDeduction || 0);
+  const totalPotonganVal =
+    slip.totalDeductions !== undefined
+      ? Number(slip.totalDeductions || 0)
+      : bpjsTkVal + bpjsKesVal + alpaVal + lateVal;
 
-  const jumlahGajiVal = totalPendapatanVal - totalPotonganVal; // Resmi: 4.045.050 - 161.802 = 3.883.248
-  const periodMonthName = (slip.periodLabel || 'September 2026').split(' ')[0];
+  const jumlahGajiVal =
+    slip.netSalary !== undefined
+      ? Number(slip.netSalary || 0)
+      : Math.max(0, totalPendapatanVal - totalPotonganVal);
+  const periodMonthName = (slip.periodLabel || 'November 2026').split(' ')[0];
 
   const incomeRows = [
     { label: 'Gaji Pokok', value: slip.baseSalary },
@@ -422,12 +511,23 @@ const PrintSlipModal: React.FC<{
                         </div>
                         <div className="item-row flex items-center justify-between">
                           <div className="flex items-center flex-1 pr-2">
-                            <span className="font-semibold opacity-0">Presensi / Alpa</span>
-                            <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
-                              <span>:</span>
-                            </div>
+                            <span className="font-semibold">
+                              {lateVal > 0 ? 'Denda Keterlambatan' : ''}
+                            </span>
+                            {lateVal === 0 && (
+                              <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
+                                <span>:</span>
+                              </div>
+                            )}
                           </div>
-                          <div className="w-28"></div>
+                          {lateVal > 0 ? (
+                            <div className="flex items-center font-mono font-bold">
+                              <span>: Rp</span>
+                              <span className="w-20 text-right">{lateVal.toLocaleString('id-ID')}</span>
+                            </div>
+                          ) : (
+                            <div className="w-28"></div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -490,6 +590,9 @@ const PrintSlipModal: React.FC<{
                     <div className="p-3 space-y-1.5">
                       <div className="flex justify-between"><span>BPJS TK 3%</span><span className="font-mono">Rp {bpjsTkVal.toLocaleString('id-ID')}</span></div>
                       <div className="flex justify-between"><span>BPJS Kesehatan 1%</span><span className="font-mono">Rp {bpjsKesVal.toLocaleString('id-ID')}</span></div>
+                      {lateVal > 0 && (
+                        <div className="flex justify-between"><span>Denda Keterlambatan</span><span className="font-mono">Rp {lateVal.toLocaleString('id-ID')}</span></div>
+                      )}
                       <div className="flex justify-between"><span>Alpa ({alpaDays} Hari)</span><span className="font-mono">Rp {alpaVal.toLocaleString('id-ID')}</span></div>
                       <div className="flex justify-between font-bold border-t pt-1.5"><span>Total Potongan</span><span className="font-mono">Rp {totalPotonganVal.toLocaleString('id-ID')}</span></div>
                     </div>
@@ -788,315 +891,48 @@ const SimulatorPanel: React.FC<{ settings: PayrollSettings }> = ({ settings }) =
   );
 };
 
-// ─── PPh 21 TER (PP 58/2023) Simulator Component ─────────────────────────────
-const TaxEngineSimulator: React.FC = () => {
-  const [grossInput, setGrossInput] = useState<number>(8500000);
-  const [ptkpCode, setPtkpCode] = useState<string>('TK/0');
-  const [otHours, setOtHours] = useState<number>(10);
-  const [isHolidayOt, setIsHolidayOt] = useState<boolean>(false);
-
-  const category = useMemo(() => payrollTaxEngine.getTerCategory(ptkpCode), [ptkpCode]);
-  const ptkpInfo = PTKP_CATEGORIES[ptkpCode] || PTKP_CATEGORIES['TK/0'];
-  const taxResult = useMemo(() => payrollTaxEngine.calculatePph21Ter(grossInput, category), [grossInput, category]);
-  const bpjsBreakdown = useMemo(() => payrollTaxEngine.calculateBpjsBreakdown(grossInput), [grossInput]);
-  const otResult = useMemo(
-    () => payrollTaxEngine.calculateOvertimeDepnaker(grossInput, otHours, isHolidayOt),
-    [grossInput, otHours, isHolidayOt]
-  );
-
-  const totalDeductions = taxResult.taxAmount + bpjsBreakdown.employeeTotal;
-  const estimatedTakeHome = Math.max(0, grossInput - totalDeductions);
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card p-5 rounded-2xl border border-border/80 shadow-xs">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20 text-xs">
-              PP 58/2023 &amp; PMK 168/2023
-            </Badge>
-            <Badge variant="outline" className="bg-blue-500/10 text-blue-600 border-blue-500/20 text-xs">
-              Permenaker 102/2004
-            </Badge>
-          </div>
-          <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <Calculator size={20} className="text-primary" /> Simulator Pajak PPh 21 TER &amp; Lembur Statuter
-          </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Perhitungan pemotongan pajak bulanan resmi berbasis Tarif Efektif Rata-rata (TER Kategori A, B, C) dan lembur berjenjang Depnaker.
-          </p>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Controls */}
-        <div className="lg:col-span-5 space-y-5">
-          <Card className="rounded-2xl border-border/80 shadow-xs">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Banknote size={16} className="text-primary" /> Parameter Penghasilan &amp; Pajak
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Masukkan nilai bruto dan status PTKP karyawan untuk kalkulasi instan.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Penghasilan Bruto Sebulan (Rp)</Label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">Rp</span>
-                  <Input
-                    type="number"
-                    value={grossInput}
-                    onChange={(e) => setGrossInput(Math.max(0, Number(e.target.value) || 0))}
-                    className="pl-9 rounded-xl font-mono text-sm font-bold text-foreground h-10"
-                    placeholder="0"
-                  />
-                </div>
-                <div className="flex gap-1.5 flex-wrap pt-1">
-                  {[5000000, 7500000, 10000000, 15000000, 25000000].map((preset) => (
-                    <Button
-                      key={preset}
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setGrossInput(preset)}
-                      className="h-6 text-[10px] px-2 rounded-lg"
-                    >
-                      {fmtRp(preset)}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Status PTKP Karyawan</Label>
-                <Select value={ptkpCode} onValueChange={setPtkpCode}>
-                  <SelectTrigger className="rounded-xl text-xs h-10">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(PTKP_CATEGORIES).map(([code, info]) => (
-                      <SelectItem key={code} value={code} className="text-xs">
-                        <span className="font-bold">{code}</span> — {info.description} (TER {info.terCategory})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <div className="p-2.5 rounded-xl bg-muted/40 border border-border/60 text-xs flex items-center justify-between">
-                  <span className="text-muted-foreground">Kategori TER yang berlaku:</span>
-                  <Badge className="bg-primary text-primary-foreground font-bold font-mono">
-                    TER Kategori {category}
-                  </Badge>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl border border-primary/20 bg-primary/5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">Tarif Efektif (TER):</span>
-                  <span className="font-mono font-bold text-primary text-sm">
-                    {(taxResult.rate * 100).toFixed(2)}%
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground font-semibold">Potongan PPh 21 Bulan Ini:</span>
-                  <span className="font-mono font-extrabold text-destructive text-base">
-                    {fmtRp(taxResult.taxAmount)}
-                  </span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Overtime Calculator */}
-          <Card className="rounded-2xl border-border/80 shadow-xs">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Clock size={16} className="text-amber-500" /> Simulator Lembur Permenaker 102/2004
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs">Total Jam Lembur</Label>
-                  <Input
-                    type="number"
-                    step="0.5"
-                    value={otHours}
-                    onChange={(e) => setOtHours(Math.max(0, Number(e.target.value) || 0))}
-                    className="rounded-xl text-xs h-9 font-mono"
-                  />
-                </div>
-                <div className="space-y-1 flex flex-col justify-end">
-                  <div className="flex items-center justify-between p-2 rounded-xl border border-border bg-muted/30">
-                    <span className="text-xs font-medium">Hari Libur</span>
-                    <Switch checked={isHolidayOt} onCheckedChange={setIsHolidayOt} />
-                  </div>
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs space-y-1 font-mono">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Upah Sejam (1/173):</span>
-                  <span>{fmtRp(otResult.hourlyWageRate)}</span>
-                </div>
-                <div className="flex justify-between font-bold text-amber-700 dark:text-amber-400 text-sm pt-1 border-t border-amber-500/20">
-                  <span>Total Upah Lembur:</span>
-                  <span>{fmtRp(otResult.totalOvertimePay)}</span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Right Column: Complete Summary & Statutory Explanations */}
-        <div className="lg:col-span-7 space-y-5">
-          <Card className="rounded-2xl border-border/80 shadow-xs overflow-hidden">
-            <CardHeader className="pb-3 border-b border-border/60 bg-muted/20">
-              <CardTitle className="text-sm font-bold flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <ShieldCheck size={17} className="text-emerald-500" /> Ringkasan Pemotongan &amp; Take Home Pay
-                </span>
-                <Badge variant="outline" className="font-mono text-[11px]">
-                  PTKP: {ptkpCode} ({fmtRp(ptkpInfo.annualPtkp)} / thn)
-                </Badge>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="divide-y divide-border/60 text-xs">
-                <div className="flex justify-between p-3.5 bg-background">
-                  <span className="font-semibold text-foreground">Penghasilan Bruto</span>
-                  <span className="font-mono font-bold text-foreground text-sm">{fmtRp(grossInput)}</span>
-                </div>
-
-                <div className="p-3.5 space-y-2 bg-muted/10">
-                  <p className="font-semibold text-muted-foreground text-[11px] uppercase tracking-wider">
-                    Potongan Karyawan (Deductions)
-                  </p>
-                  <div className="flex justify-between text-muted-foreground pl-2">
-                    <span>PPh 21 TER ({(taxResult.rate * 100).toFixed(2)}%)</span>
-                    <span className="font-mono text-destructive">{fmtRp(taxResult.taxAmount)}</span>
-                  </div>
-                  <div className="flex justify-between text-muted-foreground pl-2">
-                    <span>BPJS Kesehatan Karyawan (1.0%)</span>
-                    <span className="font-mono text-destructive">{fmtRp(bpjsBreakdown.employeeKesehatan)}</span>
-                  </div>
-                  <div className="flex justify-between text-muted-foreground pl-2">
-                    <span>BPJS Ketenagakerjaan (JHT 2% + JP 1%)</span>
-                    <span className="font-mono text-destructive">
-                      {fmtRp(bpjsBreakdown.employeeJht + bpjsBreakdown.employeeJp)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between font-semibold text-destructive pt-1 border-t border-border/40 pl-2">
-                    <span>Total Potongan Karyawan:</span>
-                    <span className="font-mono font-bold">{fmtRp(totalDeductions)}</span>
-                  </div>
-                </div>
-
-                <div className="flex justify-between items-center p-4 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200">
-                  <div>
-                    <span className="font-extrabold text-sm block">Estimasi Gaji Bersih (Take Home Pay)</span>
-                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      Yang ditransfer ke rekening karyawan
-                    </span>
-                  </div>
-                  <span className="font-mono font-extrabold text-xl text-emerald-700 dark:text-emerald-400">
-                    {fmtRp(estimatedTakeHome)}
-                  </span>
-                </div>
-
-                <div className="p-3.5 space-y-1.5 bg-muted/20">
-                  <p className="font-semibold text-muted-foreground text-[11px] uppercase tracking-wider">
-                    Iuran Ditanggung Perusahaan (Company Contribution)
-                  </p>
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-muted-foreground">
-                    <div>BPJS Kesehatan (4.0%): <strong className="font-mono text-foreground">{fmtRp(bpjsBreakdown.companyKesehatan)}</strong></div>
-                    <div>JHT Perusahaan (3.7%): <strong className="font-mono text-foreground">{fmtRp(bpjsBreakdown.companyJht)}</strong></div>
-                    <div>JKK (0.24% - 1.74%): <strong className="font-mono text-foreground">{fmtRp(bpjsBreakdown.companyJkk)}</strong></div>
-                    <div>JKM (0.3%): <strong className="font-mono text-foreground">{fmtRp(bpjsBreakdown.companyJkm)}</strong></div>
-                    <div>JP Perusahaan (2.0%): <strong className="font-mono text-foreground">{fmtRp(bpjsBreakdown.companyJp)}</strong></div>
-                    <div className="font-bold text-foreground">
-                      Total Beban Perusahaan: <span className="font-mono text-primary">{fmtRp(bpjsBreakdown.companyTotal)}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Legal Reference Note */}
-          <Card className="rounded-2xl border-border/80 shadow-xs bg-card/60">
-            <CardContent className="p-4 text-xs space-y-2 text-muted-foreground">
-              <div className="flex items-center gap-1.5 font-bold text-foreground">
-                <FileText size={14} className="text-primary" /> Panduan Regulasi Perpajakan PP 58/2023 &amp; PMK 168/2023
-              </div>
-              <p className="leading-relaxed">
-                Mulai Masa Pajak 1 Januari 2024, pemotongan PPh Pasal 21 atas penghasilan bruto pegawai tetap untuk masa Januari hingga November dihitung menggunakan <strong>Tarif Efektif Bulanan (TER)</strong> Kategori A, B, atau C. Pada masa pajak terakhir (Desember), dilakukan rekonsiliasi tahunan menggunakan Tarif Pasal 17 UU HPP dikurangi akumulasi PPh 21 yang telah dipotong sebelumnya.
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-    </div>
-  );
-};
-
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export const HrmPayrollPage: React.FC = () => {
   const { user } = useHrmAuth();
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<'periods' | 'slips' | 'special-october' | 'profiles' | 'settings' | 'analytics' | 'tax-engine'>('periods');
+  const [activeTab, setActiveTab] = useState<'periods' | 'slips' | 'arrears' | 'special-october' | 'profiles' | 'settings' | 'analytics'>('periods');
 
   const [periods, setPeriods] = useState<PayrollPeriod[]>(() => hrmService.getPayrollPeriods());
   const [slips, setSlips] = useState<PayrollSlip[]>(() => hrmService.getPayrollSlips());
   const [profiles, setProfiles] = useState<EmployeeSalaryProfile[]>(() => hrmService.getSalaryProfiles());
   const [settingsForm, setSettingsForm] = useState<PayrollSettings>(() => hrmService.getPayrollSettings());
-
-  useEffect(() => {
-    const loadBackendProfiles = async () => {
-      try {
-        const res = await api.get<{ success: boolean; data: any[] }>('/payroll/profiles');
-        if (res && res.success && Array.isArray(res.data)) {
-          const mapped: EmployeeSalaryProfile[] = res.data.map((sp: any) => ({
-            id: sp.id,
-            userId: sp.user_id,
-            baseSalary: Number(sp.base_salary) || 0,
-            positionAllowance: Number(sp.position_allowance) || 0,
-            transportAllowance: Number(sp.transport_allowance) || 0,
-            mealAllowance: Number(sp.meal_allowance) || 0,
-            housingAllowance: Number(sp.housing_allowance) || 0,
-            healthAllowance: Number(sp.health_allowance) || 0,
-            otherAllowances: Array.isArray(sp.other_allowances) ? sp.other_allowances : [],
-            taxSetting: (sp.tax_setting || 'gross') as any,
-            employeeType: (sp.employee_type || 'tetap') as any,
-            bankName: sp.bank_name || '',
-            bankAccount: sp.bank_account_number || '',
-            bankAccountName: sp.bank_account_holder || '',
-            effectiveDate: sp.effective_date ? new Date(sp.effective_date).toISOString().split('T')[0] : '',
-            updatedAt: sp.updated_at,
-          }));
-          localStorage.setItem('hrm_payroll_salary_profiles', JSON.stringify(mapped));
-          setProfiles(mapped);
-        }
-      } catch (err) {
-        console.warn('[HrmPayrollPage] Error syncing profiles from backend:', err);
-      }
-    };
-    loadBackendProfiles();
-  }, []);
+  const [loadingBackend, setLoadingBackend] = useState<boolean>(false);
+  const [generatingPeriodId, setGeneratingPeriodId] = useState<string | null>(null);
+  const [selectedSummaryPeriodId, setSelectedSummaryPeriodId] = useState<string>('');
+  const [arrearsRecap, setArrearsRecap] = useState<ArrearsRecapResponse | null>(null);
 
   const allUsers = useMemo(() => hrmService.getUsers().filter((u) => u.isActive && u.roleName !== 'superadmin'), []);
   const divisions = useMemo(() => hrmService.getDivisions(), []);
-  const analytics = useMemo(() => hrmService.getPayrollAnalytics(), [periods, slips]);
 
   // Slips Tab filters
   const [filterSlipPeriod, setFilterSlipPeriod] = useState('all');
+  const [filterSlipGroup, setFilterSlipGroup] = useState<'ALL' | FrpGroupKey>('ALL');
   const [filterDivision, setFilterDivision] = useState('all');
   const [filterSlipStatus, setFilterSlipStatus] = useState('all');
   const [slipSearch, setSlipSearch] = useState('');
 
   // Profiles Tab filters
   const [profileSearch, setProfileSearch] = useState('');
+  const [profileGroupFilter, setProfileGroupFilter] = useState<'ALL' | FrpGroupKey>('ALL');
   const [profileDivFilter, setProfileDivFilter] = useState('all');
+
+  // Analytics Tab group filter (Shipment / Rumah Tangga / Karyawan Tetap)
+  const [analyticsGroupFilter, setAnalyticsGroupFilter] = useState<'ALL' | FrpGroupKey>('ALL');
+  const [timeSheetModalOpen, setTimeSheetModalOpen] = useState(false);
+  const [timeSheetInitialGroup, setTimeSheetInitialGroup] = useState<TimeSheetGroupOption>('SHIPMENT');
+  const [liveMonthAttendances, setLiveMonthAttendances] = useState<any[]>([]);
+  const [liveMonthOvertimes, setLiveMonthOvertimes] = useState<any[]>([]);
+  const [liveMonthSyncedAt, setLiveMonthSyncedAt] = useState<string>('');
+
+  const openMonthlyTimeSheet = (grp: TimeSheetGroupOption) => {
+    setTimeSheetInitialGroup(grp);
+    setTimeSheetModalOpen(true);
+  };
 
   const [createPeriodOpen, setCreatePeriodOpen] = useState(false);
   const [createMonth, setCreateMonth] = useState(new Date().getMonth() + 1);
@@ -1104,17 +940,501 @@ export const HrmPayrollPage: React.FC = () => {
   const [printSlip, setPrintSlip] = useState<PayrollSlip | null>(null);
   const [profileUser, setProfileUser] = useState<{ id: string; name: string } | null>(null);
 
-  const refresh = useCallback(() => {
-    setPeriods(hrmService.getPayrollPeriods());
-    setSlips(hrmService.getPayrollSlips());
-    setProfiles(hrmService.getSalaryProfiles());
-    setSettingsForm(hrmService.getPayrollSettings());
-    toast({ title: 'Data diperbarui', description: 'Informasi penggajian telah disegarkan.' });
+  const loadAllPayrollFromBackend = useCallback(async (showToast = false) => {
+    setLoadingBackend(true);
+    try {
+      const [periodsRes, slipsRes, profilesRes] = await Promise.all([
+        api.get<{ success: boolean; data: any[] }>('/payroll/periods').catch(() => null),
+        api.get<{ success: boolean; data: any[] }>('/payroll/slips').catch(() => null),
+        api.get<{ success: boolean; data: any[] }>('/payroll/profiles').catch(() => null),
+      ]);
+
+      let nextPeriods: PayrollPeriod[] = hrmService.getPayrollPeriods();
+      if (periodsRes?.success && Array.isArray(periodsRes.data)) {
+        nextPeriods = periodsRes.data.map((p: any) => ({
+          id: p.id,
+          month: Number(p.month),
+          year: Number(p.year),
+          periodLabel: p.period_label || `${MONTH_NAMES[(Number(p.month) || 1) - 1]} ${p.year}`,
+          startDate: p.start_date ? String(p.start_date).slice(0, 10) : '',
+          endDate: p.end_date ? String(p.end_date).slice(0, 10) : '',
+          status: (p.status || 'draft') as PayrollPeriod['status'],
+          totalEmployees: Number(p.actual_slip_count || p.total_employees || 0),
+          totalGross: Number(p.total_gross || 0),
+          totalDeductions: Number(p.total_deductions || 0),
+          totalNet: Number(p.total_net || 0),
+          createdBy: p.created_by || '',
+          createdAt: p.created_at || new Date().toISOString(),
+          approvedBy: p.approved_by || undefined,
+          paidAt: p.paid_at || undefined,
+        }));
+        localStorage.setItem('hrm_payroll_periods', JSON.stringify(nextPeriods));
+        setPeriods(nextPeriods);
+      }
+
+      if (slipsRes?.success && Array.isArray(slipsRes.data)) {
+        const mappedSlips: PayrollSlip[] = slipsRes.data.map((s: any) => ({
+          id: s.id,
+          periodId: s.period_id,
+          periodLabel: s.period_label || '',
+          userId: s.user_id,
+          userName: s.employee_name || s.user_name || '-',
+          userNip: s.employee_nip || s.user_nip || '-',
+          divisionId: s.division_id || undefined,
+          divisionName: s.division_name || '-',
+          operationalGroup: resolveFrpGroup({
+            operationalGroup: s.operational_group,
+            nip: s.employee_nip,
+            fullName: s.employee_name,
+            divisionName: s.division_name,
+          }),
+          employeeType: (s.employee_type || 'kontrak') as any,
+          bankName: s.bank_name || 'Bank Mandiri',
+          bankAccount: s.bank_account_number || '-',
+          bankAccountName: s.bank_account_holder || s.employee_name || '-',
+          baseSalary: Number(s.base_salary || 0),
+          positionAllowance: Number(s.position_allowance || 0),
+          transportAllowance: Number(s.transport_allowance || 0),
+          mealAllowance: Number(s.meal_allowance || 0),
+          housingAllowance: 0,
+          healthAllowance: 0,
+          otherAllowances: Array.isArray(s.other_allowances) ? s.other_allowances : [],
+          overtimePay: Number(s.total_overtime_pay || 0),
+          overtimeHours: 0,
+          grossIncome: Number(s.gross_income || 0),
+          lateDeduction: Number(s.late_deduction || 0),
+          absenceDeduction: Number(s.absence_deduction || 0),
+          bpjsKesehatan: Number(s.bpjs_kesehatan_deduction || 0),
+          bpjsKetenagakerjaan: Number(s.bpjs_ketenagakerjaan_deduction || 0),
+          pph21: 0,
+          otherDeductions: [],
+          totalDeductions: Number(s.total_deductions || 0),
+          netSalary: Number(s.net_salary || 0),
+          workingDays: 22,
+          presentDays: 22,
+          lateCount: 0,
+          totalLateMinutes: 0,
+          absentCount: Number(s.alpa_days || 0),
+          leaveDays: 0,
+          status: (s.status || 'draft') as PayrollSlip['status'],
+          publishedToEmployee: Boolean(s.published_to_employee),
+          requestedByEmployee: Boolean(s.requested_by_employee),
+          requestReason: s.request_reason || undefined,
+          paidAt: s.paid_at || undefined,
+          createdAt: s.created_at || new Date().toISOString(),
+        }));
+        localStorage.setItem('hrm_payroll_slips', JSON.stringify(mappedSlips));
+        setSlips(mappedSlips);
+      }
+
+      if (profilesRes?.success && Array.isArray(profilesRes.data)) {
+        const mappedProfiles: EmployeeSalaryProfile[] = profilesRes.data.map((sp: any) => ({
+          id: sp.id,
+          userId: sp.user_id,
+          baseSalary: Number(sp.base_salary) || 0,
+          positionAllowance: 0,
+          transportAllowance: 0,
+          mealAllowance: 0,
+          housingAllowance: 0,
+          healthAllowance: 0,
+          otherAllowances: [],
+          taxSetting: (sp.tax_setting || 'gross') as any,
+          employeeType: (sp.employee_type || 'tetap') as any,
+          bankName: sp.bank_name || '',
+          bankAccount: sp.bank_account_number || '',
+          bankAccountName: sp.bank_account_holder || '',
+          effectiveDate: sp.effective_date ? new Date(sp.effective_date).toISOString().split('T')[0] : '',
+          updatedAt: sp.updated_at,
+        }));
+        localStorage.setItem('hrm_payroll_salary_profiles', JSON.stringify(mappedProfiles));
+        setProfiles(mappedProfiles);
+      }
+
+      // Auto-select latest populated period (e.g., November 2026) on first load
+      if (nextPeriods.length > 0) {
+        const bestPeriod =
+          nextPeriods.find((p) => p.totalEmployees > 0 || p.totalNet > 0) || nextPeriods[0];
+        setSelectedSummaryPeriodId((prev) =>
+          prev && nextPeriods.some((p) => p.id === prev) ? prev : bestPeriod.id
+        );
+        setFilterSlipPeriod((prev) =>
+          prev === 'all' ? bestPeriod.id : prev
+        );
+      }
+
+      if (showToast) {
+        toast({
+          title: 'Data Tersinkronisasi',
+          description: 'Periode gaji, slip, dan lembur bulan mundur (N-1) telah disegarkan dari PostgreSQL.',
+        });
+      }
+    } catch (err) {
+      console.warn('[HrmPayrollPage] Error syncing payroll from backend:', err);
+    } finally {
+      setLoadingBackend(false);
+    }
   }, [toast]);
+
+  useEffect(() => {
+    loadAllPayrollFromBackend(false);
+  }, [loadAllPayrollFromBackend]);
+
+  // Active summary period & its YYYY-MM key
+  const activeSummaryPeriod = useMemo(() => {
+    if (!periods.length) return null;
+    return (
+      periods.find((p) => p.id === selectedSummaryPeriodId) ||
+      periods.find((p) => p.totalEmployees > 0 || p.totalNet > 0) ||
+      periods[0]
+    );
+  }, [periods, selectedSummaryPeriodId]);
+
+  const activePeriodYm = useMemo(() => {
+    if (!activeSummaryPeriod) {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return `${activeSummaryPeriod.year}-${String(activeSummaryPeriod.month).padStart(2, '0')}`;
+  }, [activeSummaryPeriod]);
+
+  const sourceOvertimeLabel = useMemo(() => {
+    if (arrearsRecap?.sourceOvertimeMonth) {
+      const [y, m] = arrearsRecap.sourceOvertimeMonth.split('-');
+      return `${MONTH_NAMES[(parseInt(m, 10) || 1) - 1]} ${y}`;
+    }
+    if (!activeSummaryPeriod) return '-';
+    const prevDate = new Date(activeSummaryPeriod.year, activeSummaryPeriod.month - 2, 1);
+    return `${MONTH_NAMES[prevDate.getMonth()]} ${prevDate.getFullYear()}`;
+  }, [arrearsRecap, activeSummaryPeriod]);
+
+  // Fetch N-1 Arrears Overtime Recap whenever activePeriodYm changes
+  useEffect(() => {
+    let cancelled = false;
+    const fetchArrears = async () => {
+      try {
+        const res: any = await api.get(
+          `/overtime/payroll-arrears-recap?payrollMonth=${encodeURIComponent(activePeriodYm)}`
+        );
+        if (!cancelled && res?.success && res.data) {
+          setArrearsRecap(res.data);
+        }
+      } catch {
+        // non-blocking
+      }
+    };
+    fetchArrears();
+    return () => {
+      cancelled = true;
+    };
+  }, [activePeriodYm]);
+
+  // Map overtime paidHours per userId from arrearsRecap for active period slips
+  const arrearsHoursByUserId = useMemo(() => {
+    const map = new Map<string, { rawHours: number; paidHours: number; calculatedPay: number }>();
+    if (arrearsRecap?.employees) {
+      for (const e of arrearsRecap.employees) {
+        map.set(e.userId, {
+          rawHours: Number(e.rawApprovedHours || 0),
+          paidHours: Number(e.paidHours || 0),
+          calculatedPay: Number(e.calculatedPay || 0),
+        });
+      }
+    }
+    return map;
+  }, [arrearsRecap]);
+
+  // Slips belonging to activeSummaryPeriod
+  const activePeriodSlips = useMemo(() => {
+    if (!activeSummaryPeriod) return [];
+    return slips.filter((s) => s.periodId === activeSummaryPeriod.id);
+  }, [slips, activeSummaryPeriod]);
+
+  // Active users count per group
+  const activeUserGroupCounts = useMemo(() => {
+    const counts = { SHIPMENT: 0, 'RUMAH TANGGA': 0, 'KARYAWAN TETAP': 0 };
+    for (const u of allUsers) {
+      counts[resolveFrpGroup(u)]++;
+    }
+    return counts;
+  }, [allUsers]);
+
+  // Profiles owned by active users only (avoids 91/83 mismatch)
+  const activeUserIdsSet = useMemo(() => new Set(allUsers.map((u) => u.id)), [allUsers]);
+  const activeProfilesCount = useMemo(
+    () => profiles.filter((p) => activeUserIdsSet.has(p.userId)).length,
+    [profiles, activeUserIdsSet]
+  );
+
+  // Per-group breakdown for activeSummaryPeriod
+  const groupPayrollSummary = useMemo(() => {
+    const makeEmpty = () => ({
+      count: 0,
+      baseSalary: 0,
+      overtimePay: 0,
+      grossIncome: 0,
+      totalDeductions: 0,
+      netSalary: 0,
+      rawHours: 0,
+      paidHours: 0,
+      withOvertimeCount: 0,
+    });
+    const groups: Record<FrpGroupKey, ReturnType<typeof makeEmpty>> = {
+      SHIPMENT: makeEmpty(),
+      'RUMAH TANGGA': makeEmpty(),
+      'KARYAWAN TETAP': makeEmpty(),
+    };
+
+    for (const s of activePeriodSlips) {
+      const grp = resolveFrpGroup(s);
+      const bucket = groups[grp];
+      bucket.count += 1;
+      bucket.baseSalary += Number(s.baseSalary || 0);
+      bucket.overtimePay += Number(s.overtimePay || 0);
+      bucket.grossIncome += Number(s.grossIncome || 0);
+      bucket.totalDeductions += Number(s.totalDeductions || 0);
+      bucket.netSalary += Number(s.netSalary || 0);
+      if (Number(s.overtimePay || 0) > 0) bucket.withOvertimeCount += 1;
+    }
+
+    // Attach N-1 hours from arrearsRecap (and use arrears overtimePay when slips not yet generated)
+    if (arrearsRecap?.totals) {
+      groups.SHIPMENT.rawHours = Number(arrearsRecap.totals.shipment?.totalRawHours || 0);
+      groups.SHIPMENT.paidHours = Number(arrearsRecap.totals.shipment?.totalPaidHours || 0);
+      groups['RUMAH TANGGA'].rawHours = Number(arrearsRecap.totals.rumahTangga?.totalRawHours || 0);
+      groups['RUMAH TANGGA'].paidHours = Number(arrearsRecap.totals.rumahTangga?.totalPaidHours || 0);
+      if (activePeriodSlips.length === 0) {
+        groups.SHIPMENT.overtimePay = Number(arrearsRecap.totals.shipment?.totalPay || 0);
+        groups.SHIPMENT.withOvertimeCount = Number(arrearsRecap.totals.shipment?.withOvertimeCount || 0);
+        groups['RUMAH TANGGA'].overtimePay = Number(arrearsRecap.totals.rumahTangga?.totalPay || 0);
+        groups['RUMAH TANGGA'].withOvertimeCount = Number(arrearsRecap.totals.rumahTangga?.withOvertimeCount || 0);
+      }
+    }
+
+    const totalBase = groups.SHIPMENT.baseSalary + groups['RUMAH TANGGA'].baseSalary + groups['KARYAWAN TETAP'].baseSalary;
+    const totalOt = groups.SHIPMENT.overtimePay + groups['RUMAH TANGGA'].overtimePay;
+    const totalGross = groups.SHIPMENT.grossIncome + groups['RUMAH TANGGA'].grossIncome + groups['KARYAWAN TETAP'].grossIncome;
+    const totalDed = groups.SHIPMENT.totalDeductions + groups['RUMAH TANGGA'].totalDeductions + groups['KARYAWAN TETAP'].totalDeductions;
+    const totalNet = groups.SHIPMENT.netSalary + groups['RUMAH TANGGA'].netSalary + groups['KARYAWAN TETAP'].netSalary;
+    const totalPaidHours = groups.SHIPMENT.paidHours + groups['RUMAH TANGGA'].paidHours;
+    const totalRawHours = groups.SHIPMENT.rawHours + groups['RUMAH TANGGA'].rawHours;
+
+    return {
+      groups,
+      totalSlips: activePeriodSlips.length,
+      totalBase,
+      totalOt,
+      totalGross,
+      totalDed,
+      totalNet,
+      totalPaidHours,
+      totalRawHours,
+      avgNet: activePeriodSlips.length > 0 ? Math.round(totalNet / activePeriodSlips.length) : 0,
+    };
+  }, [activePeriodSlips, arrearsRecap]);
+
+  // Analytics computed directly from real PostgreSQL periods & slips — grouped strictly by 3 Official FRP Groups
+  const analytics = useMemo(() => {
+    const GROUP_META: Array<{ key: FrpGroupKey; code: string; name: string; subtitle: string }> = [
+      { key: 'SHIPMENT', code: 'SHP', name: 'Shipment', subtitle: 'Personil Lapangan (FR07034–FR07080)' },
+      { key: 'RUMAH TANGGA', code: 'RTG', name: 'Rumah Tangga', subtitle: 'Wisma Biring Ere (FR07001–FR07033)' },
+      { key: 'KARYAWAN TETAP', code: 'KTP', name: 'Karyawan Tetap', subtitle: 'Petugas Khusus Pimpinan (Non-Lembur)' },
+    ];
+
+    const trend = [...periods]
+      .filter((p) => p.totalNet > 0)
+      .sort((a, b) => a.year - b.year || a.month - b.month)
+      .slice(-6)
+      .map((p) => {
+        const periodSlips = slips.filter((s) => s.periodId === p.id);
+        const byGroup: Record<FrpGroupKey, { count: number; net: number; gross: number }> = {
+          SHIPMENT: { count: 0, net: 0, gross: 0 },
+          'RUMAH TANGGA': { count: 0, net: 0, gross: 0 },
+          'KARYAWAN TETAP': { count: 0, net: 0, gross: 0 },
+        };
+        for (const s of periodSlips) {
+          const grp = resolveFrpGroup(s);
+          byGroup[grp].count += 1;
+          byGroup[grp].net += Number(s.netSalary || 0);
+          byGroup[grp].gross += Number(s.grossIncome || 0);
+        }
+        const totalSlipNet = byGroup.SHIPMENT.net + byGroup['RUMAH TANGGA'].net + byGroup['KARYAWAN TETAP'].net;
+        const net =
+          analyticsGroupFilter === 'ALL'
+            ? totalSlipNet > 0
+              ? totalSlipNet
+              : p.totalNet
+            : byGroup[analyticsGroupFilter].net;
+        const gross =
+          analyticsGroupFilter === 'ALL' ? p.totalGross : byGroup[analyticsGroupFilter].gross;
+        const count =
+          analyticsGroupFilter === 'ALL' ? periodSlips.length : byGroup[analyticsGroupFilter].count;
+        return {
+          periodId: p.id,
+          label: p.periodLabel,
+          net,
+          gross,
+          count,
+          byGroup,
+        };
+      });
+
+    const groupAcc: Record<
+      FrpGroupKey,
+      {
+        count: number;
+        totalBase: number;
+        totalOvertime: number;
+        totalGross: number;
+        totalDeductions: number;
+        totalNet: number;
+      }
+    > = {
+      SHIPMENT: { count: 0, totalBase: 0, totalOvertime: 0, totalGross: 0, totalDeductions: 0, totalNet: 0 },
+      'RUMAH TANGGA': { count: 0, totalBase: 0, totalOvertime: 0, totalGross: 0, totalDeductions: 0, totalNet: 0 },
+      'KARYAWAN TETAP': { count: 0, totalBase: 0, totalOvertime: 0, totalGross: 0, totalDeductions: 0, totalNet: 0 },
+    };
+
+    for (const s of activePeriodSlips) {
+      const grp = resolveFrpGroup(s);
+      const cur = groupAcc[grp];
+      cur.count += 1;
+      cur.totalBase += Number(s.baseSalary || 0);
+      cur.totalOvertime += grp === 'KARYAWAN TETAP' ? 0 : Number(s.overtimePay || 0);
+      cur.totalGross += Number(s.grossIncome || 0);
+      cur.totalDeductions += Number(s.totalDeductions || 0);
+      cur.totalNet += Number(s.netSalary || 0);
+    }
+
+    const grandTotalNet =
+      groupAcc.SHIPMENT.totalNet + groupAcc['RUMAH TANGGA'].totalNet + groupAcc['KARYAWAN TETAP'].totalNet;
+
+    const groupBreakdown = GROUP_META.map((meta) => {
+      const acc = groupAcc[meta.key];
+      const sharePct = grandTotalNet > 0 ? Math.round((acc.totalNet / grandTotalNet) * 1000) / 10 : 0;
+      return {
+        ...meta,
+        ...acc,
+        sharePct,
+      };
+    });
+
+    const grandTotal = {
+      count: groupBreakdown.reduce((s, g) => s + g.count, 0),
+      totalBase: groupBreakdown.reduce((s, g) => s + g.totalBase, 0),
+      totalOvertime: groupBreakdown.reduce((s, g) => s + g.totalOvertime, 0),
+      totalGross: groupBreakdown.reduce((s, g) => s + g.totalGross, 0),
+      totalDeductions: groupBreakdown.reduce((s, g) => s + g.totalDeductions, 0),
+      totalNet: grandTotalNet,
+    };
+
+    return { trend, groupBreakdown, grandTotal };
+  }, [periods, slips, activePeriodSlips, analyticsGroupFilter]);
+
+  // Sinkronisasi Real-Time Presensi & Lembur Bulan Berjalan untuk 3 Kartu Kelompok (Lampiran II)
+  const loadLiveMonthGroupData = useCallback(async (ym: string) => {
+    if (!ym) return;
+    const ts = Date.now();
+    try {
+      const [aRes, oRes] = await Promise.all([
+        api.get<{ success: boolean; data: any[] }>(`/attendances?month=${ym}&_t=${ts}`).catch(() => null),
+        api.get<{ success: boolean; data: any[] }>(`/overtime?month=${ym}&_t=${ts}`).catch(() => null),
+      ]);
+      if (aRes?.success && Array.isArray(aRes.data)) setLiveMonthAttendances(aRes.data);
+      if (oRes?.success && Array.isArray(oRes.data)) setLiveMonthOvertimes(oRes.data);
+      setLiveMonthSyncedAt(
+        new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
+    } catch {
+      // ignore transient network warn
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLiveMonthGroupData(activePeriodYm);
+    const onSync = () => loadLiveMonthGroupData(activePeriodYm);
+    window.addEventListener('hrm_attendance_updated', onSync);
+    window.addEventListener('hrm_overtime_updated', onSync);
+    window.addEventListener('hrm_data_updated', onSync);
+    return () => {
+      window.removeEventListener('hrm_attendance_updated', onSync);
+      window.removeEventListener('hrm_overtime_updated', onSync);
+      window.removeEventListener('hrm_data_updated', onSync);
+    };
+  }, [activePeriodYm, loadLiveMonthGroupData]);
+
+  // Ringkasan Real-Time per 3 Kelompok Resmi (Presensi + Lembur + Potongan + Gaji Bersih)
+  const liveGroupCardsData = useMemo(() => {
+    const map: Record<
+      FrpGroupKey,
+      {
+        count: number;
+        totalHadir: number;
+        totalLateMins: number;
+        latePenalty: number;
+        otHours: number;
+        otPay: number;
+        totalDeductions: number;
+        totalNet: number;
+      }
+    > = {
+      SHIPMENT: { count: 0, totalHadir: 0, totalLateMins: 0, latePenalty: 0, otHours: 0, otPay: 0, totalDeductions: 0, totalNet: 0 },
+      'RUMAH TANGGA': { count: 0, totalHadir: 0, totalLateMins: 0, latePenalty: 0, otHours: 0, otPay: 0, totalDeductions: 0, totalNet: 0 },
+      'KARYAWAN TETAP': { count: 0, totalHadir: 0, totalLateMins: 0, latePenalty: 0, otHours: 0, otPay: 0, totalDeductions: 0, totalNet: 0 },
+    };
+
+    for (const g of analytics.groupBreakdown) {
+      map[g.key].count = g.count;
+      map[g.key].totalDeductions = g.totalDeductions;
+      map[g.key].totalNet = g.totalNet;
+    }
+
+    // Hitung presensi & keterlambatan (potongan telat HANYA untuk 3 Karyawan Tetap)
+    for (const a of liveMonthAttendances) {
+      const grp = resolveFrpGroup({
+        nip: a.userNip || a.user_nip,
+        fullName: a.userName || a.user_name,
+        divisionName: a.division_name || a.divisionName,
+      });
+      const st = String(a.status || '').toLowerCase();
+      const dt = String(a.attendanceDateStr || a.attendance_date || a.attendanceDate || '').slice(0, 10);
+      if (st === 'hadir' || st === 'terlambat' || st === 'present' || a.clock_in || a.clockIn) {
+        map[grp].totalHadir += 1;
+        if (grp === 'KARYAWAN TETAP' && dt >= '2026-10-03') {
+          const lm = Number(a.late_minutes ?? a.lateMinutes ?? 0);
+          if (lm > 0) {
+            map[grp].totalLateMins += lm;
+            map[grp].latePenalty += lm * 1000;
+          }
+        }
+      }
+    }
+
+    // Hitung lembur disetujui bulan berjalan (0 untuk Karyawan Tetap)
+    for (const o of liveMonthOvertimes) {
+      const st = String(o.status || '').toLowerCase();
+      if (st !== 'approved' && !o.assignedByAdmin && !o.isManualAdmin) continue;
+      const grp = resolveFrpGroup({
+        nip: o.userNip || o.user_nip,
+        fullName: o.userName || o.user_name,
+        divisionName: o.division_name || o.divisionName,
+      });
+      if (grp === 'KARYAWAN TETAP') continue;
+      map[grp].otHours += Number(o.approvedHours ?? o.approved_hours ?? o.durationHours ?? o.duration_hours ?? 0);
+      map[grp].otPay += Number(o.compensation_amount ?? o.compensationAmount ?? o.total_pay ?? o.totalPay ?? 0);
+    }
+
+    return map;
+  }, [analytics.groupBreakdown, liveMonthAttendances, liveMonthOvertimes]);
+
+  const refresh = useCallback(() => {
+    setSettingsForm(hrmService.getPayrollSettings());
+    loadAllPayrollFromBackend(true);
+  }, [loadAllPayrollFromBackend]);
 
   const filteredSlips = useMemo(() => {
     let s = slips;
     if (filterSlipPeriod !== 'all') s = s.filter((sl) => sl.periodId === filterSlipPeriod);
+    if (filterSlipGroup !== 'ALL') s = s.filter((sl) => resolveFrpGroup(sl) === filterSlipGroup);
     if (filterDivision !== 'all') s = s.filter((sl) => sl.divisionId === filterDivision || sl.divisionName === filterDivision);
     if (filterSlipStatus !== 'all') s = s.filter((sl) => sl.status === filterSlipStatus);
     if (slipSearch.trim()) {
@@ -1130,14 +1450,19 @@ export const HrmPayrollPage: React.FC = () => {
       }
       return (a.userName || '').localeCompare(b.userName || '');
     });
-  }, [slips, filterSlipPeriod, filterDivision, filterSlipStatus, slipSearch]);
+  }, [slips, filterSlipPeriod, filterSlipGroup, filterDivision, filterSlipStatus, slipSearch]);
 
   const pendingRequests = useMemo(() => {
     return slips.filter((s) => s.requestedByEmployee && !s.publishedToEmployee);
   }, [slips]);
 
-  const handleTogglePublish = (slip: PayrollSlip) => {
+  const handleTogglePublish = async (slip: PayrollSlip) => {
     const nextState = !slip.publishedToEmployee;
+    try {
+      await api.put(`/payroll/slips/${slip.id}/publish`, { published: nextState });
+    } catch {
+      // fallback local
+    }
     hrmService.togglePublishPayrollSlip(slip.id, nextState);
     toast({
       title: nextState ? 'Slip Diaktifkan di PWA' : 'Slip Dikunci dari PWA',
@@ -1145,10 +1470,10 @@ export const HrmPayrollPage: React.FC = () => {
         ? `Slip gaji ${slip.userName} (${slip.periodLabel}) sekarang DAPAT DILIHAT di PWA mobile karyawan.`
         : `Slip gaji ${slip.userName} (${slip.periodLabel}) sekarang DITUTUP dari PWA mobile karyawan.`,
     });
-    setSlips(hrmService.getPayrollSlips());
+    await loadAllPayrollFromBackend(false);
   };
 
-  const handleBulkPublish = (published: boolean) => {
+  const handleBulkPublish = async (published: boolean) => {
     if (filterSlipPeriod === 'all') {
       toast({
         title: 'Pilih Periode',
@@ -1157,16 +1482,24 @@ export const HrmPayrollPage: React.FC = () => {
       });
       return;
     }
+    try {
+      await api.post('/payroll/slips/bulk-publish', { periodId: filterSlipPeriod, published });
+    } catch {
+      // fallback local
+    }
     const count = hrmService.bulkTogglePublishPayrollSlips(filterSlipPeriod, published);
     toast({
       title: published ? 'Akses PWA Diaktifkan' : 'Akses PWA Dikunci',
-      description: `${count} slip gaji periode terpilih berhasil ${published ? 'diaktifkan ke' : 'dikunci dari'} PWA mobile karyawan.`,
+      description: `${count || filteredSlips.length} slip gaji periode terpilih berhasil ${published ? 'diaktifkan ke' : 'dikunci dari'} PWA mobile karyawan.`,
     });
-    setSlips(hrmService.getPayrollSlips());
+    await loadAllPayrollFromBackend(false);
   };
 
   const filteredUsers = useMemo(() => {
     let u = allUsers;
+    if (profileGroupFilter !== 'ALL') {
+      u = u.filter((usr) => resolveFrpGroup(usr) === profileGroupFilter);
+    }
     if (profileDivFilter !== 'all') {
       u = u.filter((usr) => usr.divisionId === profileDivFilter || usr.divisionName === profileDivFilter);
     }
@@ -1183,45 +1516,60 @@ export const HrmPayrollPage: React.FC = () => {
       }
       return (a.fullName || '').localeCompare(b.fullName || '');
     });
-  }, [allUsers, profileDivFilter, profileSearch]);
+  }, [allUsers, profileGroupFilter, profileDivFilter, profileSearch]);
 
   const handleCreatePeriod = async () => {
     try {
-      hrmService.createPayrollPeriod(createMonth, createYear);
-      api.post('/payroll/periods', { month: createMonth, year: createYear }).catch(() => {});
+      const res: any = await api.post('/payroll/periods', { month: createMonth, year: createYear });
+      try {
+        hrmService.createPayrollPeriod(createMonth, createYear);
+      } catch {
+        // ignore if already exists in local cache
+      }
       toast({
         title: 'Periode Berhasil Dibuat',
-        description: `Periode ${MONTH_NAMES[createMonth - 1]} ${createYear} telah aktif & tersinkron ke database.`,
+        description: `Periode ${MONTH_NAMES[createMonth - 1]} ${createYear} telah aktif & tersinkron ke PostgreSQL.`,
       });
       setCreatePeriodOpen(false);
-      refresh();
+      await loadAllPayrollFromBackend(false);
+      if (res?.data?.id) {
+        setSelectedSummaryPeriodId(res.data.id);
+      }
     } catch (e: any) {
       toast({ title: 'Gagal membuat periode', description: e.message, variant: 'destructive' });
     }
   };
 
   const handleGenerateSlips = async (periodId: string) => {
+    const targetPeriod = periods.find((pr) => pr.id === periodId);
+    if (!targetPeriod) return;
+    setGeneratingPeriodId(periodId);
     try {
-      const result = hrmService.generatePayrollSlips(periodId);
-      const targetPeriod = periods.find((pr) => pr.id === periodId);
-      let serverMsg = '';
-      if (targetPeriod) {
-        try {
-          const pRes: any = await api.post('/payroll/periods', { month: targetPeriod.month, year: targetPeriod.year });
-          const dbPeriodId = pRes?.data?.id || periodId;
-          const gRes: any = await api.post(`/payroll/periods/${dbPeriodId}/generate`, { month: targetPeriod.month, year: targetPeriod.year });
-          if (gRes?.success && gRes.data) serverMsg = ` (${gRes.data.overtimeSyncedCount || 0} SPKL lembur ${gRes.data.sourceOvertimeMonth} tersinkron ke PostgreSQL)`;
-        } catch {}
-      }
-      toast({
-        title: 'Slip Gaji Berhasil Digenerate',
-        description: `${result.length} slip gaji dihitung otomatis dengan lembur bulan mundur (N-1)${serverMsg}.`,
+      const pRes: any = await api.post('/payroll/periods', {
+        month: targetPeriod.month,
+        year: targetPeriod.year,
       });
-      setFilterSlipPeriod(periodId);
+      const dbPeriodId = pRes?.data?.id || periodId;
+      const gRes: any = await api.post(`/payroll/periods/${dbPeriodId}/generate`, {
+        month: targetPeriod.month,
+        year: targetPeriod.year,
+      });
+      if (!gRes?.success) {
+        throw new Error(gRes?.error || 'Gagal generate slip di server');
+      }
+      const d = gRes.data || {};
+      toast({
+        title: 'Slip Gaji Tersinkron ke PostgreSQL',
+        description: `${d.totalEmployees || 83} slip ${targetPeriod.periodLabel} selesai dihitung (Lembur ${d.sourceOvertimeMonth || 'N-1'}: ${fmtRp(d.totalOvertimePay || 0)}).`,
+      });
+      await loadAllPayrollFromBackend(false);
+      setSelectedSummaryPeriodId(dbPeriodId);
+      setFilterSlipPeriod(dbPeriodId);
       setActiveTab('slips');
-      refresh();
     } catch (e: any) {
       toast({ title: 'Gagal membuat slip gaji', description: e.message, variant: 'destructive' });
+    } finally {
+      setGeneratingPeriodId(null);
     }
   };
 
@@ -1231,15 +1579,13 @@ export const HrmPayrollPage: React.FC = () => {
       if (status === 'paid') {
         const targetPeriod = periods.find((pr) => pr.id === id);
         if (targetPeriod) {
-          try {
-            const pRes: any = await api.post('/payroll/periods', { month: targetPeriod.month, year: targetPeriod.year });
-            const dbPeriodId = pRes?.data?.id || id;
-            await api.post(`/payroll/periods/${dbPeriodId}/mark-paid`, {});
-          } catch {}
+          const pRes: any = await api.post('/payroll/periods', { month: targetPeriod.month, year: targetPeriod.year });
+          const dbPeriodId = pRes?.data?.id || id;
+          await api.post(`/payroll/periods/${dbPeriodId}/mark-paid`, {});
         }
       }
-      toast({ title: `Status periode diperbarui: ${status.toUpperCase()}` });
-      refresh();
+      toast({ title: `Status periode diperbarui: ${String(status).toUpperCase()}` });
+      await loadAllPayrollFromBackend(false);
     } catch (e: any) {
       toast({ title: 'Gagal mengubah status', description: e.message, variant: 'destructive' });
     }
@@ -1252,7 +1598,7 @@ export const HrmPayrollPage: React.FC = () => {
         onClick: () => {
           hrmService.deletePayrollPeriod(id);
           toast({ title: 'Periode berhasil dihapus' });
-          refresh();
+          loadAllPayrollFromBackend(false);
         },
       },
     });
@@ -1264,13 +1610,16 @@ export const HrmPayrollPage: React.FC = () => {
   };
 
   const handleExportCsv = () => {
-    const headers = ['NIP', 'Nama', 'Divisi', 'Periode', 'Gaji Pokok', 'Total Bruto', 'Total Potongan', 'Gaji Netto', 'Status'];
-    const rows = filteredSlips.map((sl) => [
+    const headers = ['No', 'NIP', 'Nama', 'Kelompok', 'Divisi', 'Periode', 'Gaji Pokok', 'Lembur (N-1)', 'Total Bruto', 'Total Potongan', 'Gaji Netto', 'Status'];
+    const rows = filteredSlips.map((sl, idx) => [
+      idx + 1,
       sl.userNip,
-      sl.userName,
-      sl.divisionName || '',
+      `"${(sl.userName || '').replace(/"/g, '""')}"`,
+      resolveFrpGroup(sl),
+      `"${(sl.divisionName || '').replace(/"/g, '""')}"`,
       sl.periodLabel,
       sl.baseSalary,
+      sl.overtimePay,
       sl.grossIncome,
       sl.totalDeductions,
       sl.netSalary,
@@ -1281,19 +1630,25 @@ export const HrmPayrollPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `payroll_export_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `payroll_frp_${activePeriodYm}_${filterSlipGroup.toLowerCase().replace(/\s+/g, '_')}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast({ title: 'Export Berhasil', description: 'Data payroll telah diunduh dalam format CSV.' });
   };
 
+  const openGroupSlips = (grp: FrpGroupKey) => {
+    if (activeSummaryPeriod) setFilterSlipPeriod(activeSummaryPeriod.id);
+    setFilterSlipGroup(grp);
+    setActiveTab('slips');
+  };
+
   const tabs = [
     { id: 'periods', label: 'Periode Gaji', icon: CalendarRange, badge: periods.length },
-    { id: 'slips', label: 'Slip Gaji', icon: FileText, badge: slips.length },
-    { id: 'special-october', label: 'Gaji Khusus Lapangan (Okt 2026)', icon: ShieldCheck, badge: '3 Petugas' },
-    { id: 'profiles', label: 'Profil Gaji', icon: CreditCard, badge: `${profiles.length}/${allUsers.length}` },
+    { id: 'slips', label: 'Slip Gaji', icon: FileText, badge: activePeriodSlips.length || slips.length },
+    { id: 'arrears', label: 'Lembur N-1', icon: Clock, badge: sourceOvertimeLabel.split(' ')[0] },
+    { id: 'special-october', label: 'Gaji Khusus (Okt)', icon: ShieldCheck, badge: '3 Org' },
+    { id: 'profiles', label: 'Profil Gaji', icon: CreditCard, badge: `${activeProfilesCount}/${allUsers.length}` },
     { id: 'settings', label: 'Pengaturan', icon: Settings },
-    { id: 'tax-engine', label: 'PPh 21 TER (PP 58/2023)', icon: Calculator },
     { id: 'analytics', label: 'Laporan & Tren', icon: BarChart3 },
   ] as const;
 
@@ -1302,11 +1657,14 @@ export const HrmPayrollPage: React.FC = () => {
       {/* ── Page Header ── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card p-5 rounded-2xl border border-border/80 shadow-xs">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
             <span className="text-xs font-semibold text-primary uppercase tracking-wider bg-primary/10 px-2.5 py-0.5 rounded-full">
               Manajemen Keuangan
             </span>
-            <span className="text-xs text-muted-foreground">• Siklus Penggajian</span>
+            <span className="text-xs text-muted-foreground">• Siklus Penggajian PT FRP</span>
+            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+              Sinkron PostgreSQL • Lembur N-1 ({sourceOvertimeLabel})
+            </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-foreground tracking-tight flex items-center gap-2.5">
             <span className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
@@ -1315,14 +1673,40 @@ export const HrmPayrollPage: React.FC = () => {
             Sistem Penggajian (Payroll)
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground mt-1 max-w-2xl">
-            Kelola periode gaji, sinkronisasi presensi &amp; lembur otomatis, pemotongan iuran BPJS 4%, dan cetak slip gaji resmi.
+            Terintegrasi per kelompok resmi (Shipment 47, Rumah Tangga 33, Tetap 3), sinkron otomatis lembur bulan mundur (N-1), BPJS 4% (PPh 21 Rp 0).
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-center">
-          <Button onClick={refresh} variant="outline" size="sm" className="gap-2 rounded-xl h-9 text-xs border-border/80 hover:bg-muted">
-            <RefreshCw size={13} />
-            <span className="hidden sm:inline">Segarkan</span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+          {periods.length > 0 && (
+            <Select
+              value={activeSummaryPeriod?.id || ''}
+              onValueChange={(val) => {
+                setSelectedSummaryPeriodId(val);
+                setFilterSlipPeriod(val);
+              }}
+            >
+              <SelectTrigger className="w-44 rounded-xl h-9 text-xs font-semibold border-primary/30 bg-primary/5">
+                <SelectValue placeholder="Pilih Periode" />
+              </SelectTrigger>
+              <SelectContent>
+                {periods.map((p) => (
+                  <SelectItem key={p.id} value={p.id} className="text-xs">
+                    {p.periodLabel} ({p.totalEmployees} Org)
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Button
+            onClick={refresh}
+            disabled={loadingBackend}
+            variant="outline"
+            size="sm"
+            className="gap-2 rounded-xl h-9 text-xs border-border/80 hover:bg-muted"
+          >
+            <RefreshCw size={13} className={loadingBackend ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">{loadingBackend ? 'Menyinkronkan…' : 'Segarkan'}</span>
           </Button>
           <Button
             onClick={() => setCreatePeriodOpen(true)}
@@ -1334,44 +1718,47 @@ export const HrmPayrollPage: React.FC = () => {
         </div>
       </div>
 
-      {/* ── KPI Metric Cards ── */}
+      {/* ── KPI Metric Cards (Real-Time Periode Aktif PostgreSQL) ── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
-            label: 'Total Payroll Dibayar',
-            value: fmtRp(analytics.totalPayroll),
-            sub: 'Keseluruhan periode berbayar',
+            label: `Total Payroll Netto (${activeSummaryPeriod?.periodLabel || '-'})`,
+            value: fmtRp(groupPayrollSummary.totalNet),
+            sub:
+              groupPayrollSummary.totalSlips > 0
+                ? `${groupPayrollSummary.totalSlips} slip • Rata-rata ${fmtRp(groupPayrollSummary.avgNet)}/org`
+                : 'Belum digenerate pada periode ini',
             icon: Wallet,
-            iconColor: 'text-primary',
-            bgGlow: 'from-primary/10 to-transparent',
-            borderColor: 'border-primary/20',
+            iconColor: 'text-emerald-600',
+            bgGlow: 'from-emerald-500/10 to-transparent',
+            borderColor: 'border-emerald-500/25',
           },
           {
-            label: 'Rata-rata Gaji Bersih',
-            value: fmtRp(analytics.avgSalary),
-            sub: 'Per karyawan per periode',
+            label: `Lembur N-1 (${sourceOvertimeLabel})`,
+            value: fmtRp(groupPayrollSummary.totalOt),
+            sub: `${groupPayrollSummary.totalRawHours.toFixed(1)}j real / ${groupPayrollSummary.totalPaidHours.toFixed(1)}j bayar → dibayar ${activeSummaryPeriod?.periodLabel || '-'}`,
+            icon: Clock,
+            iconColor: 'text-amber-600',
+            bgGlow: 'from-amber-500/10 to-transparent',
+            borderColor: 'border-amber-500/25',
+          },
+          {
+            label: 'Gaji Pokok & Potongan BPJS 4%',
+            value: fmtRp(groupPayrollSummary.totalBase),
+            sub: `Potongan BPJS/Alpa: -${fmtRp(groupPayrollSummary.totalDed)} • PPh 21: Rp 0`,
             icon: TrendingUp,
             iconColor: 'text-blue-600',
             bgGlow: 'from-blue-500/10 to-transparent',
             borderColor: 'border-blue-500/20',
           },
           {
-            label: 'Karyawan Aktif',
-            value: `${analytics.totalEmployees} Orang`,
-            sub: `${profiles.length} memiliki profil gaji`,
+            label: 'Karyawan Aktif (3 Kelompok)',
+            value: `${allUsers.length} Orang`,
+            sub: `Shipment ${activeUserGroupCounts.SHIPMENT} • R. Tangga ${activeUserGroupCounts['RUMAH TANGGA']} • Tetap ${activeUserGroupCounts['KARYAWAN TETAP']}`,
             icon: Users,
             iconColor: 'text-violet-600',
             bgGlow: 'from-violet-500/10 to-transparent',
             borderColor: 'border-violet-500/20',
-          },
-          {
-            label: 'Total Periode',
-            value: `${analytics.totalPeriods} Periode`,
-            sub: `${periods.filter((p) => p.status === 'paid').length} periode lunas`,
-            icon: CalendarRange,
-            iconColor: 'text-amber-600',
-            bgGlow: 'from-amber-500/10 to-transparent',
-            borderColor: 'border-amber-500/20',
           },
         ].map((kpi) => (
           <Card
@@ -1380,17 +1767,155 @@ export const HrmPayrollPage: React.FC = () => {
           >
             <div className={`absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl ${kpi.bgGlow} rounded-bl-full pointer-events-none`} />
             <CardContent className="p-4 sm:p-5 relative z-10">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-semibold text-muted-foreground">{kpi.label}</span>
-                <span className={`p-2 rounded-xl bg-muted/60 ${kpi.iconColor}`}>
-                  <kpi.icon size={18} />
+              <div className="flex items-center justify-between mb-2.5 gap-2">
+                <span className="text-xs font-semibold text-muted-foreground leading-snug">{kpi.label}</span>
+                <span className={`p-2 rounded-xl bg-muted/60 shrink-0 ${kpi.iconColor}`}>
+                  <kpi.icon size={17} />
                 </span>
               </div>
               <p className="text-xl font-bold text-foreground font-mono tracking-tight">{kpi.value}</p>
-              <p className="text-[11px] text-muted-foreground mt-1">{kpi.sub}</p>
+              <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{kpi.sub}</p>
             </CardContent>
           </Card>
         ))}
+      </div>
+
+      {/* ── Ringkasan Penggajian Terintegrasi Per Kelompok Resmi PT FRP ── */}
+      <div className="bg-card rounded-2xl border border-border/80 shadow-xs p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-foreground flex items-center gap-2">
+              <Layers size={15} className="text-primary" />
+              Rekapitulasi Penggajian per Kelompok • {activeSummaryPeriod?.periodLabel || '-'}
+            </h2>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              Rincian gaji pokok, lembur bulan mundur ({sourceOvertimeLabel}), potongan BPJS 4%, dan gaji bersih tiap kelompok.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {activeSummaryPeriod && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-xl h-8 text-xs gap-1.5"
+                onClick={() => setActiveTab('arrears')}
+              >
+                <Clock size={12} /> Detail Lembur {sourceOvertimeLabel}
+              </Button>
+            )}
+            {activeSummaryPeriod && (
+              <Button
+                size="sm"
+                className="rounded-xl h-8 text-xs gap-1.5"
+                disabled={generatingPeriodId === activeSummaryPeriod.id}
+                onClick={() => handleGenerateSlips(activeSummaryPeriod.id)}
+              >
+                <RefreshCw size={12} className={generatingPeriodId === activeSummaryPeriod.id ? 'animate-spin' : ''} />
+                {groupPayrollSummary.totalSlips > 0 ? 'Sinkron Ulang Slip' : 'Generate Slip'}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {(
+            [
+              {
+                key: 'SHIPMENT' as FrpGroupKey,
+                title: 'Grup SHIPMENT',
+                subtitle: 'Shiftman & Operasional Lapangan',
+                icon: Ship,
+                accent: 'border-sky-200/80 dark:border-sky-800/50 bg-sky-50/30 dark:bg-sky-950/15',
+                iconCls: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+                otCls: 'text-sky-700 dark:text-sky-300',
+                plafonLabel: 'Plafon 65 Jt',
+              },
+              {
+                key: 'RUMAH TANGGA' as FrpGroupKey,
+                title: 'Grup RUMAH TANGGA',
+                subtitle: 'Wisma Biring Ere & Kebersihan',
+                icon: Home,
+                accent: 'border-amber-200/80 dark:border-amber-800/50 bg-amber-50/30 dark:bg-amber-950/15',
+                iconCls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
+                otCls: 'text-amber-700 dark:text-amber-300',
+                plafonLabel: 'Plafon 4 Jt',
+              },
+              {
+                key: 'KARYAWAN TETAP' as FrpGroupKey,
+                title: 'KARYAWAN TETAP',
+                subtitle: 'Petugas Khusus Pimpinan (Non-Lembur)',
+                icon: UserCheck,
+                accent: 'border-violet-200/80 dark:border-violet-800/50 bg-violet-50/30 dark:bg-violet-950/15',
+                iconCls: 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300',
+                otCls: 'text-muted-foreground',
+                plafonLabel: 'Upah Pokok Tunggal',
+              },
+            ] as const
+          ).map((cfg) => {
+            const g = groupPayrollSummary.groups[cfg.key];
+            const personCount = g.count || activeUserGroupCounts[cfg.key];
+            return (
+              <div
+                key={cfg.key}
+                className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-all hover:shadow-sm ${cfg.accent}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${cfg.iconCls}`}>
+                      <cfg.icon size={17} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-extrabold text-foreground leading-tight">
+                        {cfg.title} ({personCount} Org)
+                      </p>
+                      <p className="text-[10px] text-muted-foreground">{cfg.subtitle}</p>
+                    </div>
+                  </div>
+                  <Badge variant="outline" className="text-[10px] font-medium shrink-0 bg-card/80">
+                    {cfg.plafonLabel}
+                  </Badge>
+                </div>
+
+                <div className="space-y-1.5 text-xs bg-card/80 rounded-xl p-3 border border-border/60">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Gaji Pokok</span>
+                    <span className="font-mono font-semibold text-foreground">{fmtRp(g.baseSalary)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      Lembur {sourceOvertimeLabel.split(' ')[0]}
+                      {g.paidHours > 0 ? ` (${g.paidHours.toFixed(1)}j)` : ''}
+                    </span>
+                    <span className={`font-mono font-bold ${cfg.otCls}`}>
+                      {cfg.key === 'KARYAWAN TETAP' ? 'Rp 0 (Non-OT)' : `+ ${fmtRp(g.overtimePay)}`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      {cfg.key === 'KARYAWAN TETAP' ? 'Potongan Keterlambatan' : 'Potongan BPJS 4% / Alpa'}
+                    </span>
+                    <span className="font-mono text-rose-600">- {fmtRp(g.totalDeductions)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1.5 border-t border-border/70">
+                    <span className="font-bold text-foreground">Total Gaji Netto</span>
+                    <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400">
+                      {fmtRp(g.netSalary)}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => openGroupSlips(cfg.key)}
+                  className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl bg-card/90 hover:bg-card border border-border/70 text-[11px] font-semibold text-foreground transition-colors"
+                >
+                  <span>Lihat {personCount} Slip {cfg.title.replace('Grup ', '')}</span>
+                  <ArrowRight size={13} className="text-primary" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* ── Quick Access Banner: Special October Report ── */}
@@ -1716,6 +2241,31 @@ export const HrmPayrollPage: React.FC = () => {
             </div>
           )}
 
+          {/* Group Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { key: 'ALL', label: `Semua (${filterSlipPeriod === 'all' ? slips.length : slips.filter((s) => s.periodId === filterSlipPeriod).length})` },
+                { key: 'SHIPMENT', label: `Shipment (${slips.filter((s) => (filterSlipPeriod === 'all' || s.periodId === filterSlipPeriod) && resolveFrpGroup(s) === 'SHIPMENT').length})` },
+                { key: 'RUMAH TANGGA', label: `Rumah Tangga (${slips.filter((s) => (filterSlipPeriod === 'all' || s.periodId === filterSlipPeriod) && resolveFrpGroup(s) === 'RUMAH TANGGA').length})` },
+                { key: 'KARYAWAN TETAP', label: `Karyawan Tetap (${slips.filter((s) => (filterSlipPeriod === 'all' || s.periodId === filterSlipPeriod) && resolveFrpGroup(s) === 'KARYAWAN TETAP').length})` },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setFilterSlipGroup(pill.key)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                  filterSlipGroup === pill.key
+                    ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                    : 'bg-card text-muted-foreground border-border/80 hover:text-foreground hover:bg-muted/40'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
           {/* Filters Bar */}
           <div className="flex flex-wrap gap-2.5 items-center bg-card p-3.5 rounded-2xl border border-border/80 shadow-xs">
             <div className="relative min-w-[200px] flex-1">
@@ -1793,15 +2343,29 @@ export const HrmPayrollPage: React.FC = () => {
           </div>
 
           {/* Result Info */}
-          <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <span>Menampilkan <strong>{filteredSlips.length}</strong> slip gaji</span>
             {filteredSlips.length > 0 && (
-              <span>
-                Total Netto:{' '}
-                <strong className="text-emerald-700 font-mono">
-                  {fmtRp(filteredSlips.reduce((sum, s) => sum + s.netSalary, 0))}
-                </strong>
-              </span>
+              <div className="flex flex-wrap items-center gap-4">
+                <span>
+                  Gaji Pokok:{' '}
+                  <strong className="text-foreground font-mono">
+                    {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.baseSalary || 0), 0))}
+                  </strong>
+                </span>
+                <span>
+                  Lembur (N-1):{' '}
+                  <strong className="text-amber-700 dark:text-amber-400 font-mono">
+                    {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.overtimePay || 0), 0))}
+                  </strong>
+                </span>
+                <span>
+                  Total Netto:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400 font-mono">
+                    {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.netSalary || 0), 0))}
+                  </strong>
+                </span>
+              </div>
             )}
           </div>
 
@@ -1824,22 +2388,28 @@ export const HrmPayrollPage: React.FC = () => {
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
                       <TableHead className="text-xs font-bold text-foreground text-center w-12">No.</TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Karyawan</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Kelompok</TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Divisi</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground">Periode</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-right">Gaji Pokok</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Total Bruto</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Lembur (N-1)</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-right">Potongan</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-right text-emerald-700">
                         Gaji Netto
                       </TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Status</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-center">Akses PWA Karyawan</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-center">Akses PWA</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-center">Aksi</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredSlips.map((slip) => (
+                    {filteredSlips.map((slip, idx) => {
+                      const slipGroup = resolveFrpGroup(slip);
+                      const arrearsInfo = slip.periodId === activeSummaryPeriod?.id ? arrearsHoursByUserId.get(slip.userId) : undefined;
+                      return (
                       <TableRow key={slip.id} className="hover:bg-muted/20">
+                        <TableCell className="text-center text-xs font-mono text-muted-foreground">
+                          {idx + 1}
+                        </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2.5">
                             <div className="w-8 h-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0">
@@ -1847,17 +2417,41 @@ export const HrmPayrollPage: React.FC = () => {
                             </div>
                             <div>
                               <p className="font-semibold text-xs text-foreground leading-tight">{slip.userName}</p>
-                              <p className="text-[11px] text-muted-foreground font-mono">{slip.userNip}</p>
+                              <p className="text-[11px] text-muted-foreground font-mono">{slip.userNip} • {slip.periodLabel}</p>
                             </div>
                           </div>
                         </TableCell>
+                        <TableCell>{groupBadge(slipGroup)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{slip.divisionName || '-'}</TableCell>
-                        <TableCell className="text-xs font-medium">{slip.periodLabel}</TableCell>
                         <TableCell className="text-xs text-right font-mono text-muted-foreground">
                           {fmtRp(slip.baseSalary)}
                         </TableCell>
-                        <TableCell className="text-xs text-right font-mono font-medium">{fmtRp(slip.grossIncome)}</TableCell>
-                        <TableCell className="text-xs text-right font-mono text-red-600">{fmtRp(slip.totalDeductions)}</TableCell>
+                        <TableCell className="text-xs text-right font-mono">
+                          {slipGroup === 'KARYAWAN TETAP' ? (
+                            <span className="text-muted-foreground text-[11px]">-</span>
+                          ) : Number(slip.overtimePay || 0) > 0 ? (
+                            <div>
+                              <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                {fmtRp(slip.overtimePay)}
+                              </span>
+                              {arrearsInfo && arrearsInfo.paidHours > 0 && (
+                                <span className="block text-[10px] text-muted-foreground">
+                                  {arrearsInfo.paidHours.toFixed(1)}j bayar
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">Rp 0</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-right font-mono text-red-600">
+                          <div>{fmtRp(slip.totalDeductions)}</div>
+                          {Number(slip.lateDeduction || 0) > 0 && (
+                            <span className="block text-[10px] text-amber-700 dark:text-amber-400">
+                              Telat: {fmtRp(slip.lateDeduction)}
+                            </span>
+                          )}
+                        </TableCell>
                         <TableCell className="text-xs text-right font-mono font-bold text-emerald-700">
                           {fmtRp(slip.netSalary)}
                         </TableCell>
@@ -1924,7 +2518,8 @@ export const HrmPayrollPage: React.FC = () => {
                           </Button>
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -1938,6 +2533,31 @@ export const HrmPayrollPage: React.FC = () => {
       {/* ════════════════════════════════════════════════════════════════════════ */}
       {activeTab === 'profiles' && (
         <div className="space-y-4">
+          {/* Group Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { key: 'ALL', label: `Semua (${allUsers.length})` },
+                { key: 'SHIPMENT', label: `Shipment (${activeUserGroupCounts.SHIPMENT})` },
+                { key: 'RUMAH TANGGA', label: `Rumah Tangga (${activeUserGroupCounts['RUMAH TANGGA']})` },
+                { key: 'KARYAWAN TETAP', label: `Karyawan Tetap (${activeUserGroupCounts['KARYAWAN TETAP']})` },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setProfileGroupFilter(pill.key)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                  profileGroupFilter === pill.key
+                    ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                    : 'bg-card text-muted-foreground border-border/80 hover:text-foreground hover:bg-muted/40'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
           {/* Search & Division Filter */}
           <div className="flex flex-wrap gap-2.5 items-center bg-card p-3.5 rounded-2xl border border-border/80 shadow-xs">
             <div className="relative min-w-[200px] flex-1">
@@ -1966,7 +2586,7 @@ export const HrmPayrollPage: React.FC = () => {
 
           <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
             <span>
-              <strong>{profiles.length}</strong> dari <strong>{allUsers.length}</strong> karyawan telah memiliki profil gaji tetap
+              <strong>{activeProfilesCount}</strong> dari <strong>{allUsers.length}</strong> karyawan aktif telah memiliki profil gaji tetap
             </span>
           </div>
 
@@ -1977,6 +2597,7 @@ export const HrmPayrollPage: React.FC = () => {
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
                     <TableHead className="text-xs font-bold text-foreground text-center w-12">No.</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Karyawan</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Kelompok</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Divisi</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Status Pegawai</TableHead>
                     <TableHead className="text-xs font-bold text-foreground text-right">Gaji Pokok / Upah Pokok</TableHead>
@@ -1985,11 +2606,15 @@ export const HrmPayrollPage: React.FC = () => {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredUsers.map((u) => {
+                  {filteredUsers.map((u, idx) => {
                     const profile = profiles.find((p) => p.userId === u.id);
+                    const grp = resolveFrpGroup(u);
 
                     return (
                       <TableRow key={u.id} className="hover:bg-muted/20">
+                        <TableCell className="text-center text-xs font-mono text-muted-foreground">
+                          {idx + 1}
+                        </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2.5">
                             <div className="w-8 h-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0">
@@ -2001,6 +2626,7 @@ export const HrmPayrollPage: React.FC = () => {
                             </div>
                           </div>
                         </TableCell>
+                        <TableCell>{groupBadge(grp)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{u.divisionName || '-'}</TableCell>
                         <TableCell>
                           {profile ? (
@@ -2290,80 +2916,179 @@ export const HrmPayrollPage: React.FC = () => {
               {/* Trend Chart */}
               <Card className="rounded-2xl border-border/80 shadow-xs bg-card">
                 <CardHeader className="pb-3 border-b border-border/60">
-                  <CardTitle className="text-sm font-bold flex items-center gap-2">
-                    <TrendingUp size={16} className="text-primary" /> Tren Penggajian (6 Periode Terakhir)
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Perbandingan total gaji bersih yang dibayarkan per periode.
-                  </CardDescription>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-sm font-bold flex items-center gap-2">
+                        <TrendingUp size={16} className="text-primary" /> Tren Penggajian (6 Periode Terakhir)
+                      </CardTitle>
+                      <CardDescription className="text-xs mt-0.5">
+                        Perbandingan total gaji bersih berdasarkan kelompok resmi PT. FRP (Shipment, Rumah Tangga, Karyawan Tetap).
+                      </CardDescription>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { key: 'ALL', label: 'Semua Kelompok' },
+                          { key: 'SHIPMENT', label: 'Shipment' },
+                          { key: 'RUMAH TANGGA', label: 'Rumah Tangga' },
+                          { key: 'KARYAWAN TETAP', label: 'Karyawan Tetap' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setAnalyticsGroupFilter(opt.key)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all border ${
+                            analyticsGroupFilter === opt.key
+                              ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                              : 'bg-muted/40 text-muted-foreground border-border/60 hover:bg-muted'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </CardHeader>
-                <CardContent className="p-5 space-y-3.5">
+                <CardContent className="p-5 space-y-4">
                   {analytics.trend.map((t) => {
                     const max = Math.max(...analytics.trend.map((x) => x.net), 1);
-                    const pct = (t.net / max) * 100;
+                    const pct = t.net > 0 ? (t.net / max) * 100 : 0;
+                    const barColor =
+                      analyticsGroupFilter === 'SHIPMENT'
+                        ? 'from-sky-600 to-sky-400'
+                        : analyticsGroupFilter === 'RUMAH TANGGA'
+                          ? 'from-amber-600 to-amber-400'
+                          : analyticsGroupFilter === 'KARYAWAN TETAP'
+                            ? 'from-violet-600 to-violet-400'
+                            : 'from-primary to-emerald-500';
                     return (
-                      <div key={t.label} className="flex items-center gap-3">
-                        <span className="text-xs text-muted-foreground font-medium w-28 shrink-0 text-right">
-                          {t.label}
-                        </span>
-                        <div className="flex-1 bg-muted/60 rounded-full h-6 overflow-hidden p-0.5 border border-border/50">
-                          <div
-                            className="h-full bg-gradient-to-r from-primary to-emerald-500 rounded-full transition-all flex items-center justify-end pr-2.5 shadow-xs"
-                            style={{ width: `${Math.max(pct, 5)}%` }}
-                          >
-                            {pct > 25 && <span className="text-[10px] text-white font-bold">{fmtRp(t.net)}</span>}
+                      <div key={t.periodId} className="space-y-1.5">
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs text-muted-foreground font-medium w-28 shrink-0 text-right">
+                            {t.label}
+                          </span>
+                          <div className="flex-1 bg-muted/60 rounded-full h-6 overflow-hidden p-0.5 border border-border/50">
+                            <div
+                              className={`h-full bg-gradient-to-r ${barColor} rounded-full transition-all flex items-center justify-end pr-2.5 shadow-xs`}
+                              style={{ width: `${t.net > 0 ? Math.max(pct, 5) : 0}%` }}
+                            >
+                              {pct > 25 && <span className="text-[10px] text-white font-bold">{fmtRp(t.net)}</span>}
+                            </div>
                           </div>
+                          <span className="text-xs font-bold w-28 text-right font-mono text-foreground">
+                            {fmtRp(t.net)}
+                          </span>
                         </div>
-                        <span className="text-xs font-bold w-28 text-right font-mono text-foreground">
-                          {fmtRp(t.net)}
-                        </span>
+                        {analyticsGroupFilter === 'ALL' && t.count > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-31 text-[11px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-full bg-sky-500" />
+                              Shipment ({t.byGroup.SHIPMENT.count}): <strong className="font-mono text-foreground">{fmtRp(t.byGroup.SHIPMENT.net)}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-full bg-amber-500" />
+                              Rumah Tangga ({t.byGroup['RUMAH TANGGA'].count}): <strong className="font-mono text-foreground">{fmtRp(t.byGroup['RUMAH TANGGA'].net)}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-full bg-violet-500" />
+                              Karyawan Tetap ({t.byGroup['KARYAWAN TETAP'].count}): <strong className="font-mono text-foreground">{fmtRp(t.byGroup['KARYAWAN TETAP'].net)}</strong>
+                            </span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </CardContent>
               </Card>
 
-              {/* Division Breakdown */}
-              {analytics.divBreakdown.length > 0 && (
+              {/* Group Breakdown (3 Official FRP Groups) */}
+              {analytics.grandTotal.count > 0 && (
                 <Card className="rounded-2xl border-border/80 shadow-xs bg-card overflow-hidden">
                   <CardHeader className="pb-3 border-b border-border/60">
                     <CardTitle className="text-sm font-bold flex items-center gap-2">
-                      <Building2 size={16} className="text-primary" /> Alokasi Biaya Penggajian per Divisi
+                      <Building2 size={16} className="text-primary" /> Alokasi Biaya Penggajian per Kelompok
                     </CardTitle>
                     <CardDescription className="text-xs">
-                      Distribusi beban gaji pada periode aktif terbaru.
+                      Distribusi beban gaji periode {activeSummaryPeriod?.periodLabel || activePeriodYm} berdasarkan 3 kelompok resmi (Shipment, Rumah Tangga, Karyawan Tetap).
                     </CardDescription>
                   </CardHeader>
                   <div className="overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow className="bg-muted/40 hover:bg-muted/40">
-                          <TableHead className="text-xs font-bold text-foreground">Divisi</TableHead>
+                          <TableHead className="text-xs font-bold text-foreground">Kelompok</TableHead>
                           <TableHead className="text-xs font-bold text-foreground text-center">Jumlah Karyawan</TableHead>
+                          <TableHead className="text-xs font-bold text-foreground text-right">Gaji Pokok</TableHead>
+                          <TableHead className="text-xs font-bold text-foreground text-right">Lembur (N-1)</TableHead>
                           <TableHead className="text-xs font-bold text-foreground text-right">Total Bruto</TableHead>
+                          <TableHead className="text-xs font-bold text-foreground text-right text-rose-600">Potongan</TableHead>
                           <TableHead className="text-xs font-bold text-foreground text-right text-emerald-700">
                             Total Netto
                           </TableHead>
+                          <TableHead className="text-xs font-bold text-foreground text-right">Porsi</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {analytics.divBreakdown.map((d) => (
-                          <TableRow key={d.name} className="hover:bg-muted/20">
+                        {analytics.groupBreakdown.map((g) => (
+                          <TableRow
+                            key={g.key}
+                            onClick={() => openGroupSlips(g.key)}
+                            className="hover:bg-muted/30 cursor-pointer transition-colors"
+                            title={`Klik untuk melihat rincian slip gaji ${g.name}`}
+                          >
                             <TableCell>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-mono bg-primary/10 text-primary px-2 py-0.5 rounded-md font-semibold">
-                                  {d.code}
-                                </span>
-                                <span className="text-xs font-bold text-foreground">{d.name}</span>
+                              <div className="flex items-center gap-2.5">
+                                {groupBadge(g.key)}
+                                <div>
+                                  <div className="text-xs font-bold text-foreground">{g.name}</div>
+                                  <div className="text-[10px] text-muted-foreground">{g.subtitle}</div>
+                                </div>
                               </div>
                             </TableCell>
-                            <TableCell className="text-center font-semibold text-xs">{d.count} orang</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{fmtRp(d.totalGross)}</TableCell>
-                            <TableCell className="text-right font-mono font-bold text-emerald-700 text-xs">
-                              {fmtRp(d.totalNet)}
+                            <TableCell className="text-center font-semibold text-xs">{g.count} orang</TableCell>
+                            <TableCell className="text-right font-mono text-xs">{fmtRp(g.totalBase)}</TableCell>
+                            <TableCell className="text-right font-mono text-xs text-sky-700 dark:text-sky-400">
+                              {g.key === 'KARYAWAN TETAP' ? (
+                                <span className="text-muted-foreground text-[11px]">Non-Lembur</span>
+                              ) : (
+                                fmtRp(g.totalOvertime)
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs">{fmtRp(g.totalGross)}</TableCell>
+                            <TableCell className="text-right font-mono text-xs text-rose-600">
+                              {fmtRp(g.totalDeductions)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-bold text-emerald-700 dark:text-emerald-400 text-xs">
+                              {fmtRp(g.totalNet)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                              {g.sharePct.toFixed(1)}%
                             </TableCell>
                           </TableRow>
                         ))}
+                        <TableRow className="bg-muted/50 hover:bg-muted/50 font-bold border-t-2 border-border">
+                          <TableCell className="text-xs font-bold text-foreground">Total Keseluruhan</TableCell>
+                          <TableCell className="text-center text-xs font-bold">
+                            {analytics.grandTotal.count} orang
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold">
+                            {fmtRp(analytics.grandTotal.totalBase)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-sky-700 dark:text-sky-400">
+                            {fmtRp(analytics.grandTotal.totalOvertime)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold">
+                            {fmtRp(analytics.grandTotal.totalGross)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-rose-600">
+                            {fmtRp(analytics.grandTotal.totalDeductions)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                            {fmtRp(analytics.grandTotal.totalNet)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold">100.0%</TableCell>
+                        </TableRow>
                       </TableBody>
                     </Table>
                   </div>
@@ -2371,6 +3096,137 @@ export const HrmPayrollPage: React.FC = () => {
               )}
             </>
           )}
+
+          {/* Rekapitulasi Time Sheet & Lembur Bulanan Resmi (Format Matriks Lengkap per 3 Kelompok — Real-Time DB) */}
+          <Card className="rounded-2xl border-border/80 shadow-xs bg-card overflow-hidden">
+            <CardHeader className="pb-3 border-b border-border/60">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <CardTitle className="text-sm font-bold flex flex-wrap items-center gap-2">
+                    <Layers size={16} className="text-primary" />
+                    <span>Rekapitulasi Laporan Bulanan Lengkap (Time Sheet, Lembur, Gaji &amp; Potongan)</span>
+                    {liveMonthSyncedAt && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 border border-emerald-500/25">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Live DB • {liveMonthSyncedAt}
+                      </span>
+                    )}
+                  </CardTitle>
+                  <CardDescription className="text-xs mt-0.5">
+                    Sinkron real-time PostgreSQL periode <strong>{activeSummaryPeriod?.periodLabel || activePeriodYm}</strong> — potongan keterlambatan hanya aktif untuk 3 Karyawan Tetap, divisi Makassar bebas status alpa.
+                  </CardDescription>
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => openMonthlyTimeSheet('ALL')}
+                  className="rounded-xl gap-1.5 text-xs font-bold shrink-0"
+                >
+                  <Layers size={13} /> Buka Semua Kelompok
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                {[
+                  {
+                    key: 'SHIPMENT' as FrpGroupKey,
+                    title: 'Kelompok Shipment',
+                    subtitle: 'Personil Lapangan (FR07034–FR07080)',
+                    policyNote: 'BPJS 4% • Tanpa Pot. Telat • Makassar Bebas Alpa',
+                    icon: Ship,
+                    accent: 'border-sky-200/80 hover:border-sky-400 bg-sky-50/40 dark:bg-sky-950/20',
+                    iconBg: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+                    btnClass: 'text-sky-700 dark:text-sky-300',
+                  },
+                  {
+                    key: 'RUMAH TANGGA' as FrpGroupKey,
+                    title: 'Kelompok Rumah Tangga',
+                    subtitle: 'Wisma Biring Ere (FR07001–FR07033)',
+                    policyNote: 'BPJS 4% • Tanpa Pot. Telat • Pagu Lembur Rp 4 Jt',
+                    icon: Home,
+                    accent: 'border-amber-200/80 hover:border-amber-400 bg-amber-50/40 dark:bg-amber-950/20',
+                    iconBg: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                    btnClass: 'text-amber-700 dark:text-amber-300',
+                  },
+                  {
+                    key: 'KARYAWAN TETAP' as FrpGroupKey,
+                    title: 'Kelompok Karyawan Tetap',
+                    subtitle: 'Muh Aslam Faisal, La Unga Samsi, Takdir',
+                    policyNote: 'Pot. Telat Rp 1.000/mnt • Non-Lembur (Rp 0)',
+                    icon: UserCheck,
+                    accent: 'border-violet-200/80 hover:border-violet-400 bg-violet-50/40 dark:bg-violet-950/20',
+                    iconBg: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+                    btnClass: 'text-violet-700 dark:text-violet-300',
+                  },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const stat = liveGroupCardsData[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => openMonthlyTimeSheet(item.key)}
+                      className={`text-left p-4 rounded-xl border transition-all group flex flex-col justify-between gap-3 ${item.accent}`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start gap-3">
+                          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${item.iconBg}`}>
+                            <Icon size={17} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-foreground truncate">{item.title}</p>
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-card border border-border/70 text-foreground shrink-0">
+                                {stat.count} Org
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{item.subtitle}</p>
+                          </div>
+                        </div>
+
+                        {/* Live Real-Time Metrics Grid */}
+                        <div className="grid grid-cols-2 gap-2 pt-2 border-t border-border/50 text-[10.5px]">
+                          <div className="bg-card/80 rounded-lg px-2 py-1.5 border border-border/50">
+                            <span className="text-muted-foreground block">Hadir Real-Time</span>
+                            <span className="font-mono font-bold text-foreground">{stat.totalHadir} HK</span>
+                          </div>
+                          <div className="bg-card/80 rounded-lg px-2 py-1.5 border border-border/50">
+                            {item.key === 'KARYAWAN TETAP' ? (
+                              <>
+                                <span className="text-muted-foreground block">Denda Telat</span>
+                                <span className="font-mono font-bold text-amber-700 dark:text-amber-400">
+                                  {stat.latePenalty > 0 ? fmtRp(stat.latePenalty) : 'Rp 0'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-muted-foreground block">Lembur ({stat.otHours.toFixed(1)}j)</span>
+                                <span className="font-mono font-bold text-sky-700 dark:text-sky-400">
+                                  {fmtRp(stat.otPay)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="col-span-2 bg-card/80 rounded-lg px-2 py-1.5 border border-border/50 flex items-center justify-between">
+                            <span className="text-muted-foreground">Total Gaji Netto</span>
+                            <span className="font-mono font-black text-emerald-700 dark:text-emerald-400">
+                              {fmtRp(stat.totalNet)}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground">{item.policyNote}</p>
+                      </div>
+
+                      <div className={`flex items-center justify-between text-[11px] font-bold pt-2 border-t border-border/50 ${item.btnClass}`}>
+                        <span>Buka Matriks Bulanan ({activeSummaryPeriod?.periodLabel || activePeriodYm})</span>
+                        <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
 
           <div className="flex justify-end">
             <Button variant="outline" className="rounded-xl gap-2 text-xs border-border" onClick={handleExportCsv}>
@@ -2381,9 +3237,14 @@ export const HrmPayrollPage: React.FC = () => {
       )}
 
       {/* ════════════════════════════════════════════════════════════════════════ */}
-      {/* TAB 6: PPH 21 TER (PP 58/2023) SIMULATOR                                 */}
+      {/* TAB LEMBUR BULAN MUNDUR (N-1 -> PAYROLL N)                              */}
       {/* ════════════════════════════════════════════════════════════════════════ */}
-      {activeTab === 'tax-engine' && <TaxEngineSimulator />}
+      {activeTab === 'arrears' && (
+        <HrmOvertimeArrearsPayrollTab
+          initialPayrollMonth={activePeriodYm}
+          onSynced={() => loadAllPayrollFromBackend(false)}
+        />
+      )}
 
       {/* ════════════════════════════════════════════════════════════════════════ */}
       {/* TAB KHUSUS: LAPORAN GAJI PETUGAS LAPANGAN OKTOBER 2026                 */}
@@ -2391,6 +3252,16 @@ export const HrmPayrollPage: React.FC = () => {
       {activeTab === 'special-october' && <HrmSpecialOctoberPayrollReport />}
 
       {/* ── Create Period Dialog ── */}
+      <HrmTimeSheetPdfModal
+        open={timeSheetModalOpen}
+        onClose={() => setTimeSheetModalOpen(false)}
+        employees={allUsers}
+        attendances={liveMonthAttendances.length > 0 ? liveMonthAttendances : hrmService.getAttendances()}
+        overtimes={liveMonthOvertimes.length > 0 ? liveMonthOvertimes : hrmService.getOvertimeRecords()}
+        leaves={hrmService.getLeaves()}
+        initialMonth={activePeriodYm}
+        initialGroup={timeSheetInitialGroup}
+      />
       <Dialog open={createPeriodOpen} onOpenChange={setCreatePeriodOpen}>
         <DialogContent className="max-w-sm rounded-2xl border border-border shadow-xl">
           <DialogHeader>

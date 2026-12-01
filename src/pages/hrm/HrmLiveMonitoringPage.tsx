@@ -232,6 +232,10 @@ export const HrmLiveMonitoringPage: React.FC = () => {
   const pastMonthStr = React.useMemo(() => getPreviousYearMonth(currentMonthStr), [currentMonthStr]);
   const futureMonthStr = React.useMemo(() => getNextYearMonth(currentMonthStr), [currentMonthStr]);
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const selectedMonthRef = React.useRef<string>(selectedMonth);
+  React.useEffect(() => {
+    selectedMonthRef.current = selectedMonth;
+  }, [selectedMonth]);
   const [lampiran2ViewMode, setLampiran2ViewMode] = useState<'monthly' | 'daily'>('daily');
   const [showBudgetDetail, setShowBudgetDetail] = useState<boolean>(false);
 
@@ -480,9 +484,18 @@ export const HrmLiveMonitoringPage: React.FC = () => {
     const today = getTodayDateStr();
     setUsers(hrmService.getUsers().filter((u) => u.isActive && isOfficialFrEmployee(u)));
     setDivisions(hrmService.getDivisions());
-    setAllAttendances(hrmService.getAttendances().filter((a) => isOfficialFrEmployee(a.userNip)));
-    setAttendances(hrmService.getAttendances(today).filter((a) => isOfficialFrEmployee(a.userNip)));
-    setOvertimes(hrmService.getOvertimeRecords().filter((o) => isOfficialFrEmployee(o.userNip)));
+    setAllAttendances((prev) => {
+      if (prev.length > 0) return prev;
+      return hrmService.getAttendances().filter((a) => isOfficialFrEmployee(a.userNip));
+    });
+    setAttendances((prev) => {
+      if (prev.length > 0) return prev;
+      return hrmService.getAttendances(today).filter((a) => isOfficialFrEmployee(a.userNip));
+    });
+    setOvertimes((prev) => {
+      if (prev.length > 0) return prev;
+      return hrmService.getOvertimeRecords().filter((o) => isOfficialFrEmployee(o.userNip));
+    });
     setApprovedLeaves(hrmService.getLeaves().filter((l) => l.status === 'approved'));
     setPerimeterViolations(hrmService.getPerimeterViolations().filter((v) => isOfficialFrEmployee(v.userNip)));
   };
@@ -541,10 +554,10 @@ export const HrmLiveMonitoringPage: React.FC = () => {
   const fetchLiveAttendancesFast = async () => {
     try {
       const today = getTodayDateStr();
-      const currentMonth = today.slice(0, 7);
+      const activeMonth = selectedMonthRef.current || today.slice(0, 7);
       const [resToday, resMonth] = await Promise.all([
         fetch(`/api/attendances?date=${today}&_t=${Date.now()}`),
-        fetch(`/api/attendances?month=${currentMonth}&_t=${Date.now()}`),
+        fetch(`/api/attendances?month=${activeMonth}&_t=${Date.now()}`),
       ]);
       if (resToday.ok) {
         const json = await resToday.json();
@@ -557,8 +570,14 @@ export const HrmLiveMonitoringPage: React.FC = () => {
         const jsonM = await resMonth.json();
         if (jsonM.success && Array.isArray(jsonM.data)) {
           const freshMonthAtts: AttendanceRecord[] = jsonM.data.filter((a) => isOfficialFrEmployee(a));
-          setAllAttendances(freshMonthAtts);
-          hrmService.saveAttendances(freshMonthAtts);
+          setAllAttendances((prev) => {
+            const map = new Map(prev.map((a) => [a.id, a]));
+            freshMonthAtts.forEach((a) => map.set(a.id, a));
+            return Array.from(map.values());
+          });
+          if (activeMonth === today.slice(0, 7)) {
+            hrmService.saveAttendances(freshMonthAtts);
+          }
         }
       }
     } catch (e) {
@@ -580,7 +599,15 @@ export const HrmLiveMonitoringPage: React.FC = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         fetchLiveAttendancesFast();
-        syncFromLocalCache();
+        loadData();
+        const activeYm = selectedMonthRef.current || currentMonthStr;
+        const nextYm = getNextYearMonth(activeYm);
+        api
+          .get<any>(`/overtime/payroll-arrears-recap?payrollMonth=${encodeURIComponent(nextYm)}`)
+          .then((res) => {
+            if (res?.success && res.data) setNextPayrollArrears(res.data);
+          })
+          .catch(() => {});
       }, 300);
     };
     const handlePing = () => loadFieldAgents();
@@ -830,7 +857,14 @@ export const HrmLiveMonitoringPage: React.FC = () => {
 
     // 1. Presensi Hadir pada targetMonth
     const monthAtts = (allAttendances || []).filter((a) => {
-      const d = String(a.attendanceDate || (a as any).date || '').slice(0, 7);
+      const d = String(
+        (a as any).attendanceDateStr ||
+        (a as any).attendance_date_str ||
+        a.attendanceDate ||
+        (a as any).attendance_date ||
+        (a as any).date ||
+        ''
+      ).slice(0, 7);
       return d === targetMonth && isOfficialFrEmployee(a);
     });
 
@@ -887,7 +921,7 @@ export const HrmLiveMonitoringPage: React.FC = () => {
     // 4. Lembur (SPKL) pada targetMonth
     const normNip = (n?: string) => (n || '').replace(/[\s.]/g, '').toUpperCase();
     const monthOts = (overtimes || []).filter((o) => {
-      const oDate = String(o.date || (o as any).overtimeDate || (o as any).overtime_date || '').slice(0, 7);
+      const oDate = String((o as any).date_str || o.date || (o as any).overtimeDate || (o as any).overtime_date || '').slice(0, 7);
       const isApp = o.status === 'approved' || (o as any).status === 'completed';
       return oDate === targetMonth && isApp && isOfficialFrEmployee(o);
     });
@@ -1008,18 +1042,20 @@ export const HrmLiveMonitoringPage: React.FC = () => {
   }, [selectedYearNum, selectedMonthNum]);
 
   const activePeriodAttendances = React.useMemo(() => {
+    const getAttYmd = (a: any) =>
+      String(a?.attendanceDateStr || a?.attendance_date_str || a?.attendanceDate || a?.attendance_date || a?.date || '').slice(0, 10);
     const target = targetDayDate || getTodayDateStr();
     if (periodScope === 'today' || Boolean(selectedDayDate)) {
-      return allAttendances.filter((a) => (a.attendanceDate || (a as any).date) === target);
+      return allAttendances.filter((a) => getAttYmd(a) === target);
     } else if (periodScope === 'month') {
       return allAttendances.filter((a) => {
-        const d = a.attendanceDate || (a as any).date;
+        const d = getAttYmd(a);
         if (!d || !d.startsWith(selectedMonth)) return false;
         if (selectedDayDate) return d === selectedDayDate;
         return true;
       });
     } else {
-      return allAttendances.filter((a) => (a.attendanceDate || (a as any).date)?.startsWith(currentYearStr));
+      return allAttendances.filter((a) => getAttYmd(a).startsWith(currentYearStr));
     }
   }, [allAttendances, periodScope, selectedMonth, selectedDayDate, targetDayDate, currentYearStr]);
 
@@ -1228,7 +1264,7 @@ export const HrmLiveMonitoringPage: React.FC = () => {
       isNearLimit: budgetPercent >= 85,
       isExceeded: totalOvertimeSpent >= TOTAL_BUDGET,
     };
-  }, [selectedMonth, currentMonthStr, users, overtimes, allAttendances]);
+  }, [selectedMonth, currentMonthStr, users, overtimes, allAttendances, nextPayrollArrears]);
 
   const isDailyView = periodScope === 'today' || Boolean(selectedDayDate);
 
