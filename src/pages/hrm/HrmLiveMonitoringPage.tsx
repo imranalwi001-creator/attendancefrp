@@ -314,12 +314,14 @@ export const HrmLiveMonitoringPage: React.FC = () => {
     const isLate = status === 'late' || status === 'terlambat' || (att?.lateMinutes && att.lateMinutes > 0);
     if (isLate) return `TERLAMBAT (${att?.lateMinutes || 0}m)`;
     if (att?.clockIn) return 'HADIR';
-    if (status === 'mangkir' || status === 'alfa' || absentSubtype === 'mangkir') return 'ALPA / MANGKIR';
+    if (status === 'mangkir' || status === 'alfa' || absentSubtype === 'mangkir') return 'MANGKIR / ALPA';
     if (absentSubtype === 'off') return 'LIBUR / OFF';
     if (absentSubtype === 'unregistered') return 'BELUM REGISTRASI WAJAH';
     if (absentSubtype === 'cuti') return 'CUTI TAHUNAN';
-    if (absentSubtype === 'sakit') return 'IZIN SAKIT';
+    if (absentSubtype === 'sakit') return 'SAKIT';
     if (absentSubtype === 'izin') return 'IZIN RESMI';
+    if (absentSubtype === 'pending_shift') return 'BELUM HADIR (MENUNGGU SHIFT)';
+    if (absentSubtype === 'in_progress') return 'TIDAK HADIR (SHIFT BERJALAN)';
     return 'BELUM HADIR';
   };
 
@@ -1361,17 +1363,20 @@ export const HrmLiveMonitoringPage: React.FC = () => {
             const isCrossDay = Boolean(uShift.isCrossDay || shiftEnd < shiftStart);
 
             if (isCrossDay) {
-              // Shift Lintas Hari / Malam (misal 22:30 - 07:30 WITA):
-              // Pukul 12:00 s/d 22:29: pending_shift (menunggu shift malam)
-              // Pukul 22:30 s/d 23:59 & 00:00 s/d 07:30: in_progress (shift sedang berlangsung)
-              // Pada hari H, shift malam TIDAK BOLEH ditandai mangkir karena baru selesai besok pagi (H+1 pk 07:30 WITA)
-              if (nowWita < shiftStart && nowWita >= '12:00') {
+              // Shift Lintas Hari / Malam (misal Shift III 22:30 - 07:30 WITA):
+              // Untuk jadwal tanggal hari ini (targetDayDate === today), shift baru mulai pukul shiftStart (22:30).
+              // Selama nowWita < shiftStart (termasuk saat Shift I 07:30-15:30 dan Shift II 15:30-22:30 berlangsung),
+              // karyawan Shift III WAJIB masuk kategori 'pending_shift' (Belum Hadir), BUKAN 'Tidak Hadir' / 'Mangkir'.
+              if (nowWita < shiftStart) {
                 absentSubtype = 'pending_shift';
               } else {
                 absentSubtype = 'in_progress';
               }
             } else {
-              // Shift Reguler Hari Sama (misal 07:30 - 15:30 atau 15:30 - 22:30)
+              // Shift Reguler Hari Sama (misal Shift I 07:30 - 15:30 atau Shift II 15:30 - 22:30):
+              // Jika jam sekarang belum mencapai jam mulai shift -> 'pending_shift' (Belum Hadir)
+              // Jika jam sekarang sudah melewati jam selesai shift -> 'mangkir' (Mangkir / Alpa)
+              // Jika sedang dalam rentang jam shift & belum ceklok -> 'in_progress' (Tidak Hadir)
               if (nowWita < shiftStart) {
                 absentSubtype = 'pending_shift';
               } else if (nowWita >= shiftEnd) {
@@ -1630,10 +1635,13 @@ export const HrmLiveMonitoringPage: React.FC = () => {
       if (filterStatusCol === 'present') matchStatusCol = item.status === 'present';
       else if (filterStatusCol === 'late') matchStatusCol = item.status === 'late';
       else if (filterStatusCol === 'mangkir') matchStatusCol = item.status === 'mangkir' || item.absentSubtype === 'mangkir';
+      else if (filterStatusCol === 'tidak_hadir') matchStatusCol = item.status === 'absent' && item.absentSubtype === 'in_progress';
+      else if (filterStatusCol === 'belum_hadir' || filterStatusCol === 'pending') matchStatusCol = item.status === 'absent' && item.absentSubtype === 'pending_shift';
       else if (filterStatusCol === 'cuti') matchStatusCol = item.absentSubtype === 'cuti';
-      else if (filterStatusCol === 'izin') matchStatusCol = item.absentSubtype === 'izin' || item.absentSubtype === 'sakit';
+      else if (filterStatusCol === 'sakit') matchStatusCol = item.absentSubtype === 'sakit';
+      else if (filterStatusCol === 'izin') matchStatusCol = item.absentSubtype === 'izin';
+      else if (filterStatusCol === 'lembur') matchStatusCol = isDailyView ? ((item.todayOvertimeHours || 0) > 0 || Boolean(item.todayOvertime)) : ((item.monthlyOvertimeHours || 0) > 0);
       else if (filterStatusCol === 'off') matchStatusCol = item.absentSubtype === 'off';
-      else if (filterStatusCol === 'pending') matchStatusCol = item.absentSubtype === 'pending_shift';
       else if (filterStatusCol === 'unregistered') matchStatusCol = item.absentSubtype === 'unregistered';
     }
 
@@ -1872,11 +1880,38 @@ export const HrmLiveMonitoringPage: React.FC = () => {
   const presentCount = scopedMonitoredList.filter((i) => i.status === 'present').length;
   const lateCount = scopedMonitoredList.filter((i) => i.status === 'late').length;
   const mangkirCount = scopedMonitoredList.filter((i) => i.status === 'mangkir' || (i as any).absentSubtype === 'mangkir').length;
+  const tidakHadirCount = scopedMonitoredList.filter((i) => i.status === 'absent' && (i as any).absentSubtype === 'in_progress').length;
+  const belumHadirCount = scopedMonitoredList.filter((i) => i.status === 'absent' && (i as any).absentSubtype === 'pending_shift').length;
+  const cutiCount = scopedMonitoredList.filter((i) => (i as any).absentSubtype === 'cuti').length;
+  const sakitCount = scopedMonitoredList.filter((i) => (i as any).absentSubtype === 'sakit').length;
+  const izinCount = scopedMonitoredList.filter((i) => (i as any).absentSubtype === 'izin').length;
   const absentCount = scopedMonitoredList.filter((i) => i.status === 'absent' && (i as any).absentSubtype !== 'mangkir').length;
-  const leaveCount = scopedMonitoredList.filter((i) => ['cuti', 'sakit', 'izin'].includes((i as any).absentSubtype)).length;
+  const leaveCount = cutiCount + sakitCount + izinCount;
   const offRosterCount = scopedMonitoredList.filter((i) => (i as any).absentSubtype === 'off').length;
   const unregisteredCount = scopedMonitoredList.filter((i) => (i as any).absentSubtype === 'unregistered').length;
-  const pendingShiftCount = scopedMonitoredList.filter((i) => ['pending_shift', 'in_progress'].includes((i as any).absentSubtype) && i.status === 'absent').length;
+  const pendingShiftCount = belumHadirCount;
+  const activeWitaClockStr = (() => {
+    const d = new Date(Date.now() + 8 * 3600 * 1000);
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  })();
+  const activeShiftContext = (() => {
+    if (activeWitaClockStr >= '07:30' && activeWitaClockStr < '15:30') {
+      return {
+        label: 'Shift I (07:30–15:30 WITA) Berlangsung',
+        note: 'Karyawan Shift II (15:30) & Shift III (22:30) otomatis masuk kategori Belum Hadir',
+      };
+    }
+    if (activeWitaClockStr >= '15:30' && activeWitaClockStr < '22:30') {
+      return {
+        label: 'Shift II (15:30–22:30 WITA) Berlangsung',
+        note: 'Karyawan Shift III (22:30) otomatis masuk kategori Belum Hadir',
+      };
+    }
+    return {
+      label: 'Shift III (22:30–07:30 WITA) Berlangsung',
+      note: 'Status kehadiran menyesuaikan jadwal jam mulai masing-masing shift',
+    };
+  })();
   const activeBreaches = perimeterViolations.filter((v) => {
     if (v.status !== 'active') return false;
     const u = users.find((usr) => usr.id === v.userId || usr.nip === v.userNip);
@@ -2603,119 +2638,232 @@ export const HrmLiveMonitoringPage: React.FC = () => {
         })}
       </div>
 
-      {/* 6 KPI Status Kehadiran Bersih (Hanya saat berada di modul Presensi Karyawan) */}
+      {/* Daftar Ringkasan Status Kehadiran Interaktif (Klik Kartu untuk Menampilkan Daftar Karyawan) */}
       {!['field_radar', 'breaches', 'anomalies'].includes(activeTab) && (
         <div className="space-y-3">
           {isDailyView ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
-              <button
-                type="button"
-                onClick={() => { setActiveTab(activeTab === 'present' ? 'all' : 'present'); setFilterStatusCol('all'); }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  activeTab === 'present' ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30' : 'border-border bg-card hover:border-emerald-500/50'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>Hadir Tepat</span>
-                  <CheckCircle2 size={14} className="text-emerald-600" />
-                </div>
-                <p className="text-2xl font-mono font-black text-emerald-600 dark:text-emerald-400 mt-1">
-                  {presentCount} <span className="text-[11px] font-sans font-semibold text-muted-foreground">Org</span>
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => { setActiveTab(activeTab === 'late' ? 'all' : 'late'); setFilterStatusCol('all'); }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  activeTab === 'late' ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/30' : 'border-border bg-card hover:border-amber-500/50'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>Terlambat</span>
-                  <Clock size={14} className="text-amber-600" />
-                </div>
-                <p className="text-2xl font-mono font-black text-amber-600 dark:text-amber-400 mt-1">
-                  {lateCount} <span className="text-[11px] font-sans font-semibold text-muted-foreground">Org</span>
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => { setActiveTab('all'); setFilterStatusCol(filterStatusCol === 'cuti' ? 'all' : 'cuti'); }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  filterStatusCol === 'cuti' || filterStatusCol === 'izin' ? 'border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/30' : 'border-border bg-card hover:border-sky-500/50'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>Cuti / Izin</span>
-                  <CalendarCheck size={14} className="text-sky-600" />
-                </div>
-                <p className="text-2xl font-mono font-black text-sky-600 dark:text-sky-400 mt-1">
-                  {leaveCount} <span className="text-[11px] font-sans font-semibold text-muted-foreground">Org</span>
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => { setActiveTab('all'); setFilterStatusCol(filterStatusCol === 'off' ? 'all' : 'off'); }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  filterStatusCol === 'off' ? 'border-slate-500 bg-slate-500/10 ring-1 ring-slate-400/40' : 'border-border bg-card hover:border-slate-400'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>OFF Roster</span>
-                  <Coffee size={14} className="text-slate-500" />
-                </div>
-                <p className="text-2xl font-mono font-black text-slate-700 dark:text-slate-200 mt-1">
-                  {offRosterCount} <span className="text-[11px] font-sans font-semibold text-muted-foreground">Org</span>
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => { setActiveTab(activeTab === 'mangkir' ? 'all' : 'mangkir'); setFilterStatusCol('all'); }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  activeTab === 'mangkir'
-                    ? 'border-rose-600 bg-rose-500/15 ring-1 ring-rose-500/40'
-                    : mangkirCount > 0
-                    ? 'border-rose-300 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/20 hover:border-rose-500'
-                    : 'border-border bg-card hover:border-rose-400'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>Mangkir</span>
-                  <UserX size={14} className="text-rose-600" />
-                </div>
-                <p className="text-2xl font-mono font-black text-rose-600 dark:text-rose-400 mt-1">
-                  {mangkirCount} <span className="text-[11px] font-sans font-semibold text-muted-foreground">Org</span>
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('all');
-                  const targetFilter = unregisteredCount > 0 ? 'unregistered' : 'pending';
-                  setFilterStatusCol(filterStatusCol === targetFilter ? 'all' : targetFilter);
-                }}
-                className={`p-3.5 rounded-2xl border text-left transition-all ${
-                  filterStatusCol === 'unregistered' || filterStatusCol === 'pending'
-                    ? 'border-purple-500 bg-purple-500/10 ring-1 ring-purple-500/30'
-                    : 'border-border bg-card hover:border-purple-400'
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
-                  <span>Blm Daftar / Tunggu</span>
-                  <AlertTriangle size={14} className="text-purple-600" />
-                </div>
-                <p className="text-2xl font-mono font-black text-purple-600 dark:text-purple-400 mt-1">
-                  {unregisteredCount + pendingShiftCount}{' '}
-                  <span className="text-[10.5px] font-sans font-medium text-muted-foreground">
-                    ({unregisteredCount}•{pendingShiftCount})
+            <div className="space-y-2.5">
+              {/* Info Konteks Shift Aktif Real-Time WITA */}
+              {targetDayDate === getTodayDateStr() && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/60 text-[11px]">
+                  <div className="flex items-center gap-2 font-semibold text-sky-900 dark:text-sky-200">
+                    <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                    <span className="font-mono font-bold">{activeWitaClockStr} WITA</span>
+                    <span className="text-sky-400">•</span>
+                    <span>{activeShiftContext.label}</span>
+                  </div>
+                  <span className="text-sky-700 dark:text-sky-300 font-medium">
+                    {activeShiftContext.note}
                   </span>
-                </p>
-              </button>
+                </div>
+              )}
+
+              {/* 10 Kartu Kategori Status Klik-Langsung: Hadir, Terlambat, Belum Hadir, Tidak Hadir, Mangkir, Cuti, Sakit, Izin, Lembur, OFF */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {[
+                  {
+                    key: 'present',
+                    label: 'Hadir Tepat',
+                    sub: 'Ceklok on-time',
+                    count: presentCount,
+                    unit: 'Org',
+                    icon: CheckCircle2,
+                    active: filterStatusCol === 'present' || activeTab === 'present',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'present' ? 'all' : 'present');
+                    },
+                    textCls: 'text-emerald-600 dark:text-emerald-400',
+                    iconCls: 'text-emerald-600',
+                    activeCls: 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30',
+                    hoverCls: 'border-border bg-card hover:border-emerald-400',
+                  },
+                  {
+                    key: 'late',
+                    label: 'Terlambat',
+                    sub: 'Lewat batas shift',
+                    count: lateCount,
+                    unit: 'Org',
+                    icon: Clock,
+                    active: filterStatusCol === 'late' || activeTab === 'late',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'late' ? 'all' : 'late');
+                    },
+                    textCls: 'text-amber-600 dark:text-amber-400',
+                    iconCls: 'text-amber-600',
+                    activeCls: 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/30',
+                    hoverCls: 'border-border bg-card hover:border-amber-400',
+                  },
+                  {
+                    key: 'belum_hadir',
+                    label: 'Belum Hadir',
+                    sub: 'Shift belum mulai',
+                    count: belumHadirCount,
+                    unit: 'Org',
+                    icon: Sunrise,
+                    active: filterStatusCol === 'belum_hadir' || filterStatusCol === 'pending',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'belum_hadir' ? 'all' : 'belum_hadir');
+                    },
+                    textCls: 'text-sky-600 dark:text-sky-400',
+                    iconCls: 'text-sky-600',
+                    activeCls: 'border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/30',
+                    hoverCls: 'border-border bg-card hover:border-sky-400',
+                  },
+                  {
+                    key: 'tidak_hadir',
+                    label: 'Tidak Hadir',
+                    sub: 'Shift berjalan, blm ceklok',
+                    count: tidakHadirCount,
+                    unit: 'Org',
+                    icon: AlertTriangle,
+                    active: filterStatusCol === 'tidak_hadir',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'tidak_hadir' ? 'all' : 'tidak_hadir');
+                    },
+                    textCls: 'text-orange-600 dark:text-orange-400',
+                    iconCls: 'text-orange-600',
+                    activeCls: 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/30',
+                    hoverCls: tidakHadirCount > 0 ? 'border-orange-300 dark:border-orange-800 bg-orange-50/40 dark:bg-orange-950/20 hover:border-orange-500' : 'border-border bg-card hover:border-orange-400',
+                  },
+                  {
+                    key: 'mangkir',
+                    label: 'Mangkir',
+                    sub: 'Alpa / lewat jam shift',
+                    count: mangkirCount,
+                    unit: 'Org',
+                    icon: UserX,
+                    active: filterStatusCol === 'mangkir' || activeTab === 'mangkir',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'mangkir' ? 'all' : 'mangkir');
+                    },
+                    textCls: 'text-rose-600 dark:text-rose-400',
+                    iconCls: 'text-rose-600',
+                    activeCls: 'border-rose-600 bg-rose-500/15 ring-1 ring-rose-500/40',
+                    hoverCls: mangkirCount > 0 ? 'border-rose-300 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/20 hover:border-rose-500' : 'border-border bg-card hover:border-rose-400',
+                  },
+                  {
+                    key: 'cuti',
+                    label: 'Cuti',
+                    sub: 'Cuti tahunan resmi',
+                    count: cutiCount,
+                    unit: 'Org',
+                    icon: CalendarCheck,
+                    active: filterStatusCol === 'cuti',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'cuti' ? 'all' : 'cuti');
+                    },
+                    textCls: 'text-purple-600 dark:text-purple-400',
+                    iconCls: 'text-purple-600',
+                    activeCls: 'border-purple-500 bg-purple-500/10 ring-1 ring-purple-500/30',
+                    hoverCls: 'border-border bg-card hover:border-purple-400',
+                  },
+                  {
+                    key: 'sakit',
+                    label: 'Sakit',
+                    sub: 'Izin sakit / surat dokter',
+                    count: sakitCount,
+                    unit: 'Org',
+                    icon: HeartPulse,
+                    active: filterStatusCol === 'sakit',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'sakit' ? 'all' : 'sakit');
+                    },
+                    textCls: 'text-pink-600 dark:text-pink-400',
+                    iconCls: 'text-pink-600',
+                    activeCls: 'border-pink-500 bg-pink-500/10 ring-1 ring-pink-500/30',
+                    hoverCls: 'border-border bg-card hover:border-pink-400',
+                  },
+                  {
+                    key: 'izin',
+                    label: 'Izin',
+                    sub: 'Izin keperluan resmi',
+                    count: izinCount,
+                    unit: 'Org',
+                    icon: FileText,
+                    active: filterStatusCol === 'izin',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'izin' ? 'all' : 'izin');
+                    },
+                    textCls: 'text-blue-600 dark:text-blue-400',
+                    iconCls: 'text-blue-600',
+                    activeCls: 'border-blue-500 bg-blue-500/10 ring-1 ring-blue-500/30',
+                    hoverCls: 'border-border bg-card hover:border-blue-400',
+                  },
+                  {
+                    key: 'lembur',
+                    label: 'Lembur',
+                    sub: `${dailyOvertimeStats.totalHours} jam SPKL aktif`,
+                    count: dailyOvertimeStats.totalCount,
+                    unit: 'Org',
+                    icon: Flame,
+                    active: filterStatusCol === 'lembur' || filterOvertimeCol === 'has_ot',
+                    onClick: () => {
+                      setActiveTab('all');
+                      const nextActive = !(filterStatusCol === 'lembur' || filterOvertimeCol === 'has_ot');
+                      setFilterStatusCol(nextActive ? 'lembur' : 'all');
+                      setFilterOvertimeCol('all');
+                    },
+                    textCls: 'text-amber-700 dark:text-amber-300',
+                    iconCls: 'text-amber-600',
+                    activeCls: 'border-amber-500 bg-amber-500/15 ring-1 ring-amber-500/40',
+                    hoverCls: 'border-amber-300/60 dark:border-amber-800/60 bg-amber-50/30 dark:bg-amber-950/15 hover:border-amber-500',
+                  },
+                  {
+                    key: 'off',
+                    label: 'OFF Roster',
+                    sub: unregisteredCount > 0 ? `Blm daftar: ${unregisteredCount}` : 'Jadwal libur resmi',
+                    count: offRosterCount,
+                    unit: 'Org',
+                    icon: Coffee,
+                    active: filterStatusCol === 'off',
+                    onClick: () => {
+                      setActiveTab('all');
+                      setFilterOvertimeCol('all');
+                      setFilterStatusCol(filterStatusCol === 'off' ? 'all' : 'off');
+                    },
+                    textCls: 'text-slate-700 dark:text-slate-200',
+                    iconCls: 'text-slate-500',
+                    activeCls: 'border-slate-500 bg-slate-500/10 ring-1 ring-slate-400/40',
+                    hoverCls: 'border-border bg-card hover:border-slate-400',
+                  },
+                ].map((card) => {
+                  const IconComp = card.icon;
+                  return (
+                    <button
+                      key={card.key}
+                      type="button"
+                      onClick={card.onClick}
+                      className={`p-3 rounded-2xl border text-left transition-all ${card.active ? card.activeCls : card.hoverCls}`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
+                        <span className="truncate">{card.label}</span>
+                        <IconComp size={14} className={`${card.iconCls} shrink-0`} />
+                      </div>
+                      <p className={`text-xl font-mono font-black mt-1 ${card.textCls}`}>
+                        {card.count}{' '}
+                        <span className="text-[10.5px] font-sans font-semibold text-muted-foreground">{card.unit}</span>
+                      </p>
+                      <p className="text-[10px] text-muted-foreground truncate mt-0.5">{card.sub}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
@@ -2843,11 +2991,14 @@ export const HrmLiveMonitoringPage: React.FC = () => {
                     <SelectItem value="all">Semua Status</SelectItem>
                     <SelectItem value="present">Hadir Tepat</SelectItem>
                     <SelectItem value="late">Terlambat</SelectItem>
-                    <SelectItem value="cuti">Cuti Tahunan</SelectItem>
-                    <SelectItem value="izin">Izin / Sakit</SelectItem>
+                    <SelectItem value="belum_hadir">Belum Hadir (Menunggu Shift)</SelectItem>
+                    <SelectItem value="tidak_hadir">Tidak Hadir (Shift Berjalan)</SelectItem>
                     <SelectItem value="mangkir">Mangkir / Alpa</SelectItem>
+                    <SelectItem value="cuti">Cuti Tahunan</SelectItem>
+                    <SelectItem value="sakit">Sakit</SelectItem>
+                    <SelectItem value="izin">Izin Resmi</SelectItem>
+                    <SelectItem value="lembur">Lembur (SPKL)</SelectItem>
                     <SelectItem value="off">OFF / Libur</SelectItem>
-                    <SelectItem value="pending">Menunggu Shift</SelectItem>
                     <SelectItem value="unregistered">Belum Daftar Wajah</SelectItem>
                   </SelectContent>
                 </Select>
@@ -3860,8 +4011,12 @@ export const HrmLiveMonitoringPage: React.FC = () => {
                                   ) : null}
                                 </div>
                               ) : absentSubtype === 'pending_shift' ? (
-                                <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-400 text-[11px] rounded-full px-2.5 py-0.5">
-                                  Shift Pk {shift?.startTime ? shift.startTime.slice(0, 5) : '-'}
+                                <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-400 text-[11px] rounded-full px-2.5 py-0.5 font-medium">
+                                  Belum Hadir • {shift?.startTime ? shift.startTime.slice(0, 5) : 'Menunggu'}
+                                </Badge>
+                              ) : absentSubtype === 'in_progress' ? (
+                                <Badge variant="outline" className="bg-orange-50 text-orange-700 border-orange-300 dark:bg-orange-950/40 dark:text-orange-400 text-[11px] rounded-full px-2.5 py-0.5 font-semibold">
+                                  Tidak Hadir
                                 </Badge>
                               ) : (
                                 <Badge variant="outline" className="bg-muted text-muted-foreground border-border text-[11px] rounded-full px-2.5 py-0.5">

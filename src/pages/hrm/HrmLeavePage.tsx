@@ -423,6 +423,18 @@ export const HrmLeavePage: React.FC = () => {
       return;
     }
 
+    // Aturan Otomatis: Jika kuota cuti tahunan habis atau tidak mencukupi, tolak otomatis sebelum dikirim
+    if (leaveType === 'cuti_tahunan') {
+      if (effectiveRemainingLeave <= 0) {
+        setFormError(`Pengajuan cuti otomatis ditolak oleh sistem: Kuota cuti tahunan Anda sudah HABIS (Sisa: 0 dari ${annualQuota} hari).`);
+        return;
+      }
+      if (requestedLeaveDays > effectiveRemainingLeave) {
+        setFormError(`Pengajuan cuti otomatis ditolak oleh sistem: Permohonan (${requestedLeaveDays} hari) melebihi sisa kuota cuti tahunan Anda (${effectiveRemainingLeave} dari ${annualQuota} hari).`);
+        return;
+      }
+    }
+
     setSubmittingLeave(true);
     try {
       await hrmService.createLeaveRequest({
@@ -564,6 +576,19 @@ export const HrmLeavePage: React.FC = () => {
   const annualQuota = liveBalance?.annualLeaveQuota ?? user?.annualLeaveQuota ?? 12;
   const usedLeaveDays = liveBalance?.usedLeaveDays ?? user?.usedLeaveDays ?? 0;
   const remainingLeave = liveBalance?.remainingLeaveDays ?? Math.max(0, annualQuota - usedLeaveDays);
+  const pendingAnnualDays = leaves
+    .filter((l) => l.status === 'pending' && ['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(l.leaveType || '').toLowerCase()))
+    .reduce((sum, l) => sum + Number(l.totalDays || 1), 0);
+  const effectiveRemainingLeave = Math.max(0, remainingLeave - pendingAnnualDays);
+  const requestedLeaveDays = (() => {
+    if (!startDate || !endDate) return 1;
+    const s = new Date(`${startDate}T00:00:00Z`).getTime();
+    const e = new Date(`${endDate}T00:00:00Z`).getTime();
+    if (isNaN(s) || isNaN(e) || e < s) return 1;
+    return Math.round((e - s) / 86400000) + 1;
+  })();
+  const isAnnualLeaveQuotaBlocked =
+    leaveType === 'cuti_tahunan' && (effectiveRemainingLeave <= 0 || requestedLeaveDays > effectiveRemainingLeave);
 
   // User personal overtime stats
   const totalUserOtHours = overtimes.reduce((sum, o) => sum + (o.durationHours || 0), 0);
@@ -1574,12 +1599,31 @@ export const HrmLeavePage: React.FC = () => {
               )}
             </div>
 
+            {isAnnualLeaveQuotaBlocked && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 space-y-1">
+                <p className="font-bold">Kuota Cuti Tahunan Tidak Mencukupi — Otomatis Ditolak Sistem</p>
+                <p className="text-[11px]">
+                  {effectiveRemainingLeave <= 0
+                    ? `Sisa kuota cuti tahunan Anda sudah HABIS (0 dari ${annualQuota} hari). Silakan pilih jenis Izin atau Sakit jika berhalangan kerja.`
+                    : `Durasi pengajuan (${requestedLeaveDays} hari) melebihi sisa kuota cuti tahunan Anda (${effectiveRemainingLeave} dari ${annualQuota} hari).`}
+                </p>
+              </div>
+            )}
+
             <DialogFooter className="gap-2 sm:gap-0 pt-2">
               <Button type="button" variant="ghost" onClick={() => setModalOpen(false)} className="rounded-xl" disabled={submittingLeave}>
                 Batal
               </Button>
-              <Button type="submit" disabled={submittingLeave} className="bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl">
-                {submittingLeave ? 'Mengirim ke Server...' : 'Kirim Pengajuan Cuti'}
+              <Button
+                type="submit"
+                disabled={submittingLeave || isAnnualLeaveQuotaBlocked}
+                className="bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl disabled:opacity-50"
+              >
+                {submittingLeave
+                  ? 'Mengirim ke Server...'
+                  : isAnnualLeaveQuotaBlocked
+                    ? 'Kuota Cuti Habis (Ditolak Sistem)'
+                    : 'Kirim Pengajuan Cuti'}
               </Button>
             </DialogFooter>
           </form>

@@ -156,6 +156,69 @@ function detectEmployeePattern(sourceRows, sourceDaysCount) {
     };
   }
 
+  // Case 1B: Rotasi 4-Hari (2 Hari Kerja, 2 Hari OFF — misal Shift Paotere 08:00-24:00 untuk Wahyudi FR07078 & Wahyu FR07079)
+  if (nonOffCodes.size === 1 && !nonOffCodes.has('DAY')) {
+    const workCode = Array.from(nonOffCodes)[0];
+    const cycle4 = [workCode, workCode, 'OFF', 'OFF'];
+    let best4Offset = 0;
+    let best4Score = -1;
+    for (let offset = 0; offset < 4; offset++) {
+      let score = 0;
+      for (const [dayIdx, code] of cleanByDayIdx.entries()) {
+        if (cycle4[(dayIdx + offset) % 4] === code) score += 1;
+      }
+      if (score > best4Score) {
+        best4Score = score;
+        best4Offset = offset;
+      }
+    }
+    if (cleanByDayIdx.size >= 4 && best4Score / cleanByDayIdx.size >= 0.75) {
+      return {
+        kind: 'ROTATION_4D_2ON_2OFF',
+        cycle: cycle4,
+        offset: best4Offset,
+        matchRatio: best4Score / cleanByDayIdx.size,
+        customMetaByCode,
+        predict: (absDayIdx) => cycle4[(absDayIdx + best4Offset) % 4],
+      };
+    }
+  }
+
+  // Case 1C: Rotasi 6-Hari (2P-2S-2OFF / 2S-2P-2OFF — misal Packing Plant Zulkifli Nasir FR07077)
+  if (nonOffCodes.size === 2 && !nonOffCodes.has('DAY')) {
+    const [cA, cB] = Array.from(nonOffCodes);
+    const candidate6Cycles = [
+      [cA, cA, cB, cB, 'OFF', 'OFF'],
+      [cB, cB, cA, cA, 'OFF', 'OFF'],
+    ];
+    let best6Cycle = candidate6Cycles[0];
+    let best6Offset = 0;
+    let best6Score = -1;
+    for (const cyc of candidate6Cycles) {
+      for (let offset = 0; offset < 6; offset++) {
+        let score = 0;
+        for (const [dayIdx, code] of cleanByDayIdx.entries()) {
+          if (cyc[(dayIdx + offset) % 6] === code) score += 1;
+        }
+        if (score > best6Score) {
+          best6Score = score;
+          best6Cycle = cyc;
+          best6Offset = offset;
+        }
+      }
+    }
+    if (cleanByDayIdx.size >= 6 && best6Score / cleanByDayIdx.size >= 0.75) {
+      return {
+        kind: 'ROTATION_6D',
+        cycle: best6Cycle,
+        offset: best6Offset,
+        matchRatio: best6Score / cleanByDayIdx.size,
+        customMetaByCode,
+        predict: (absDayIdx) => best6Cycle[(absDayIdx + best6Offset) % 6],
+      };
+    }
+  }
+
   // Case 2: Rotasi Shift 8-Hari (P, S, M, OFF)
   let bestCycle = CANDIDATE_8DAY_CYCLES[0];
   let bestOffset = 0;

@@ -1000,15 +1000,35 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
       }
 
       const userOts = otByUser[p.id] || [];
-      const approvedOts = userOts.filter((r) => r.status === 'approved' || r.status === 'completed');
+      const rawApprovedOts = userOts.filter((r) => r.status === 'approved' || r.status === 'completed');
+      // Deduplikasi cerdas SPKL per tanggal + jam (Aturan 12: Anti-Duplicate Overtime Guard),
+      // sambil tetap mempertahankan sub-baris Matriks Pengali yang memiliki tag berbeda ([M15]/[M2W]/[M2R]/[M3]/[M4]).
+      const dedupedMap = new Map();
+      for (const r of rawApprovedOts) {
+        const dKey = String(r.date || '').slice(0, 10);
+        const sKey = String(r.start_time || '').slice(0, 5);
+        const eKey = String(r.end_time || '').slice(0, 5);
+        const tagMatch = `${r.task_description || ''} ${r.approval_notes || ''}`.match(/\[(m15|m2w|m2r|m3|m4)\]/i);
+        const tagKey = tagMatch ? tagMatch[1].toLowerCase() : '';
+        const compositeKey = `${dKey}|${sKey}|${eKey}|${tagKey}`;
+        const existing = dedupedMap.get(compositeKey);
+        if (!existing) {
+          dedupedMap.set(compositeKey, r);
+        } else if (r.source === 'shift_relief' && existing.source !== 'shift_relief') {
+          dedupedMap.set(compositeKey, r);
+        } else if (Number(r.compensation_amount || 0) > Number(existing.compensation_amount || 0)) {
+          dedupedMap.set(compositeKey, r);
+        }
+      }
+      const approvedOts = Array.from(dedupedMap.values());
       const pendingOts = userOts.filter((r) => r.status === 'pending');
 
       const rawApprovedHours = approvedOts.reduce((s, r) => s + Number(r.approved_hours ?? r.duration_hours ?? 0), 0);
       const recordedCompSum = Math.round(approvedOts.reduce((s, r) => s + Number(r.compensation_amount || 0), 0));
       const calc = calculateFwpOvertimeServer(p.effective_salary, rawApprovedHours, isDayShift, p.hourly_overtime_rate, p.division_name, approvedOts, p.full_name, p.nip);
 
-      // Gunakan recordedCompSum dari SPKL jika ada, fallback ke calc.totalPay
-      let finalPay = recordedCompSum > 0 ? recordedCompSum : calc.totalPay;
+      // Prioritaskan hasil kalkulasi aturan terbaru (calc.totalPay), fallback ke recordedCompSum jika 0
+      let finalPay = calc.totalPay > 0 ? calc.totalPay : recordedCompSum;
       const effectivePaidHours = calc.paidHours > 0
         ? calc.paidHours
         : (recordedCompSum > 0 && calc.hourlyRate > 0 ? Number((recordedCompSum / calc.hourlyRate).toFixed(1)) : 0);

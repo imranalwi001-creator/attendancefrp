@@ -70,7 +70,7 @@ export const HrmExecutiveApprovalPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [approverRole, setApproverRole] = useState<'dirut' | 'pimpinan'>('dirut');
+  const [approverRole, setApproverRole] = useState<'dirut' | 'pimpinan' | 'superadmin'>('dirut');
   const [notes, setNotes] = useState('');
   const [decisionDone, setDecisionDone] = useState<'approved' | 'rejected' | null>(null);
   const [showRejectInput, setShowRejectInput] = useState(initialDecision === 'rejected');
@@ -117,7 +117,16 @@ export const HrmExecutiveApprovalPage: React.FC = () => {
       const approverName =
         approverRole === 'dirut'
           ? 'Alam AS simpuang ago, S.Sos (Direktur Utama)'
+          : approverRole === 'superadmin'
+          ? 'Superadmin PT FRP'
           : 'Reski Faisal (Pimpinan)';
+
+      const approverPhone =
+        approverRole === 'dirut'
+          ? '082291998026'
+          : approverRole === 'superadmin'
+          ? '081355904897'
+          : '082192755755';
 
       const res = await api.post<{ success: boolean; decision: string; message: string; error?: string }>(
         '/hrm/executive-approval/respond',
@@ -126,7 +135,7 @@ export const HrmExecutiveApprovalPage: React.FC = () => {
           decision,
           approverRole,
           approverName,
-          approverPhone: approverRole === 'dirut' ? '082291998026' : '082192755755',
+          approverPhone,
           notes: notes.trim() || undefined,
         }
       );
@@ -334,7 +343,7 @@ export const HrmExecutiveApprovalPage: React.FC = () => {
                   <label className="text-[10.5px] font-bold text-slate-300 block">
                     Saya Bertindak Selaku:
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={() => setApproverRole('dirut')}
@@ -359,6 +368,19 @@ export const HrmExecutiveApprovalPage: React.FC = () => {
                     >
                       <p className="text-xs font-bold">Pimpinan</p>
                       <p className="text-[10px] text-slate-400 truncate">Reski Faisal</p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setApproverRole('superadmin')}
+                      className={`p-2.5 rounded-xl border text-left transition-all ${
+                        approverRole === 'superadmin'
+                          ? 'bg-emerald-500/20 border-emerald-500/50 text-white shadow-xs'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <p className="text-xs font-bold">Superadmin</p>
+                      <p className="text-[10px] text-slate-400 truncate">Superadmin PT FRP</p>
                     </button>
                   </div>
                 </div>

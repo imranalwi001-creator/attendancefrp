@@ -2748,10 +2748,11 @@ app.post('/api/attendances/clock-in', async (req, res) => {
 
               // Cek apakah clock-in saat ini nyata-nyata untuk memulai sesi SPKL Lembur (dekat otStart, jauh dari baseStart)
               const isClockingInForOvertime = distToOtStart <= 180 && distToOtStart < distToBaseStart;
+              const isClockingInForBaseShift = distToBaseStart <= 120 && distToBaseStart < distToOtStart;
               const isAfterCrossDayShift = baseIsCross && Math.abs(otStartMins - baseEndMins) <= 90 && !isClockingInForOvertime;
               const isBeforeBaseShift = !isAfterCrossDayShift && otStartMins < baseStartMins && otEndMins <= baseStartMins + 60;
 
-              if (isClockingInForOvertime || isBeforeBaseShift) {
+              if (isClockingInForOvertime || (isBeforeBaseShift && !isClockingInForBaseShift)) {
                 shiftStartTime = otS;
                 // Jika Split-Shift (misal Shift I pagi 07:30-15:30 terpisah 7 jam dari Shift III 22:30-07:30),
                 // gunakan jam & nama shift sesi lembur pagi agar tidak dianggap cross-day Shift III!
@@ -3590,13 +3591,14 @@ Status presensi dan rekapan kuota cuti Anda telah otomatis diperbarui.`;
     const operationalRecipients = new Set();
     operationalRecipients.add('081355904897'); // Superadmin selalu menerima salinan
 
-    // Ambil nomor telepon staf K3 dan Admin resmi dari database
+    // Ambil nomor telepon staf Superadmin, K3, dan Admin resmi dari database
     try {
       const staffRes = await pool.query(`
         SELECT DISTINCT p.phone, LOWER(r.name) as role_name
         FROM hrm_profiles p
         JOIN hrm_roles r ON p.role_id = r.id
-        WHERE (LOWER(r.name) IN ('k3', 'admin', 'hrd')
+        WHERE (LOWER(r.name) IN ('superadmin', 'k3', 'admin', 'hrd')
+           OR LOWER(r.label) LIKE '%superadmin%'
            OR LOWER(r.label) LIKE '%k3%'
            OR LOWER(r.label) LIKE '%admin%')
           AND p.phone IS NOT NULL AND p.phone != '' AND p.is_active = true;
@@ -3667,7 +3669,7 @@ Status presensi dan rekapan kuota cuti Anda telah otomatis diperbarui.`;
         `💬 Alasan/Tugas: "${reasonOrTask || '-'}"\n` +
         (substitute?.fullName ? `🛡️ Usulan Pengganti: *${substitute.fullName}* (${substitute.nip || '-'})\n` : '⚠️ *Petugas Pengganti:* Butuh penetapan pengawas (Zero Vacancy)\n') +
         `\n${globalQuotaText}` +
-        `📌 *Persetujuan Tingkat 1 (First-Responder):* Korlap, K3, atau Admin salah satu dapat meninjau dan menyetujui di portal HRM:\n` +
+        `📌 *Persetujuan Tingkat 1 (First-Responder):* Superadmin, Korlap, K3, atau Admin salah satu dapat meninjau dan menyetujui di portal HRM:\n` +
         `🔗 Tautan: https://fawwazreskiperwira.com${approvalLink}\n\n` +
         `⚡ *HUKUM ZERO VACANCY:* Pos dinas tidak boleh kosong tenaga kerja!`;
     } else {
@@ -4029,12 +4031,12 @@ app.post('/api/field-sentinel/location-ping', async (req, res) => {
       nowTotalMins += 1440;
     }
 
-    // 4. Cek apakah ada penugasan Lembur resmi (SPKL) yang disetujui hari ini
+    // 4. Cek apakah ada pengajuan/penugasan Lembur (SPKL) yang pending atau disetujui hari ini
     const activeOvertimeRes = await pool.query(
-      `SELECT id FROM hrm_overtimes 
-       WHERE user_id = $1 
-         AND overtime_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date 
-         AND status = 'approved' 
+      `SELECT id FROM hrm_overtime_records
+       WHERE user_id = $1
+         AND date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date
+         AND status IN ('pending', 'approved')
        LIMIT 1;`,
       [validUserId]
     ).catch(() => ({ rows: [] }));
@@ -4411,9 +4413,9 @@ Mohon segera pantau posisi petugas melalui menu Live Monitoring HRM.`;
         nowTotalMins += 1440;
       }
 
-      // JIKA WAKTU SUDAH MELEWATI JAM SELESAI SHIFT (misal >= 16:30):
+      // JIKA WAKTU SUDAH MELEWATI JAM SELESAI SHIFT (misal >= 16:30) DAN TIDAK ADA LEMBUR AKTIF/PENDING:
       // Karyawan meninggalkan area kerja karena jam shift sudah usai (Auto-Clock Out Otomatis Opsi 2)
-      if (nowTotalMins >= endTotalMins) {
+      if (nowTotalMins >= endTotalMins && !hasActiveOvertime) {
         const clockOutTime = `${shiftEndStr}:00`;
         const autoNote = ` [Auto-Clock Out: Karyawan telah meninggalkan area kerja setelah jam shift (${shiftEndStr} WITA) usai]`;
 
@@ -5500,16 +5502,22 @@ app.get('/api/payroll/my-slip', async (req, res) => {
 
     const upah = Number(row.base_salary || 4045050);
     const lembur = Number(row.total_overtime_pay || 0);
-    const calculatedGross = upah + lembur + pesangonAmount;
+    const calculatedGross = Number(row.gross_income || (upah + lembur + pesangonAmount));
 
-    let bpjsTk = Number(row.bpjs_ketenagakerjaan_deduction);
-    let bpjsKes = Number(row.bpjs_kesehatan_deduction);
+    let bpjsTk = Number(row.bpjs_ketenagakerjaan_deduction || 0);
+    let bpjsKes = Number(row.bpjs_kesehatan_deduction || 0);
+    const bpjsKesKeluarga = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
     if (!bpjsTk || bpjsTk === 121351) bpjsTk = Math.round(upah * 0.03);
     if (!bpjsKes || bpjsKes === 40450) bpjsKes = Math.round(upah * 0.01);
 
     const alpaAmount = Number(row.absence_deduction || 0);
-    const totalDeductions = bpjsTk + bpjsKes + alpaAmount;
-    const netSalary = calculatedGross - totalDeductions;
+    const lateAmount = Number(row.late_deduction || 0);
+    const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
+      ? Number(row.total_deductions)
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + lateAmount);
+    const netSalary = row.net_salary !== undefined && row.net_salary !== null
+      ? Number(row.net_salary)
+      : (calculatedGross - totalDeductions);
 
     // Structured format matching the official template + Flutter mobile SalarySlipModal
     const formattedSlip = {
@@ -5548,6 +5556,8 @@ app.get('/api/payroll/my-slip', async (req, res) => {
       bpjsTkAmount: bpjsTk,
       bpjsKesLabel: 'BPJS Kesehatan 1%',
       bpjsKesAmount: bpjsKes,
+      bpjsKesKeluargaLabel: 'BPJS Kesehatan Keluarga',
+      bpjsKesKeluargaAmount: bpjsKesKeluarga,
       alpaDays: Number(row.alpa_days || 0),
       alpaRate: Number(row.alpa_rate || 0),
       alpaAmount: alpaAmount,
@@ -5555,6 +5565,7 @@ app.get('/api/payroll/my-slip', async (req, res) => {
       deductions: [
         { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTk },
         { label: 'BPJS Kesehatan 1%', amount: bpjsKes },
+        ...(bpjsKesKeluarga > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKeluarga }] : []),
         { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaAmount }
       ],
       // HASIL
@@ -5599,6 +5610,8 @@ app.put('/api/payroll/slips/:id/publish', async (req, res) => {
     const result = await pool.query(
       `UPDATE hrm_payroll_slips 
        SET published_to_employee = $1, 
+           status = CASE WHEN $1 = true AND status = 'draft' THEN 'paid' ELSE status END,
+           paid_at = CASE WHEN $1 = true THEN COALESCE(paid_at, NOW()) ELSE paid_at END,
            request_status = CASE WHEN $1 = true AND requested_by_employee = true THEN 'approved' ELSE request_status END,
            updated_at = NOW() 
        WHERE id = $2 RETURNING *`,
@@ -5620,11 +5633,19 @@ app.post('/api/payroll/slips/bulk-publish', async (req, res) => {
     const result = await pool.query(
       `UPDATE hrm_payroll_slips 
        SET published_to_employee = $1, 
+           status = CASE WHEN $1 = true AND status = 'draft' THEN 'paid' ELSE status END,
+           paid_at = CASE WHEN $1 = true THEN COALESCE(paid_at, NOW()) ELSE paid_at END,
            request_status = CASE WHEN $1 = true AND requested_by_employee = true THEN 'approved' ELSE request_status END,
            updated_at = NOW() 
        WHERE period_id = $2 RETURNING id`,
       [isPub, periodId]
     );
+    if (isPub && periodId) {
+      await pool.query(
+        `UPDATE hrm_payroll_periods SET status = 'paid', paid_at = COALESCE(paid_at, NOW()), updated_at = NOW() WHERE id = $1`,
+        [periodId]
+      );
+    }
     res.json({ success: true, count: result.rowCount, message: `${result.rowCount} slip berhasil ${isPub ? 'diaktifkan ke' : 'dikunci dari'} PWA` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -5969,7 +5990,9 @@ app.post('/api/attendances/clock-out', async (req, res) => {
 
         // Prioritas 1: Ambil jam shift resmi dari rekaman presensi masuk aktif yang sedang ditutup (Shift 1, 2, 3, atau Day)
         const openAttForShift = await pool.query(
-          `SELECT a.id, a.shift_id, a.shift_name, a.clock_in, a.attendance_date, s.start_time, s.end_time, s.is_cross_day
+          `SELECT a.id, a.shift_id, a.shift_name, a.clock_in, a.attendance_date,
+                  TO_CHAR(a.attendance_date, 'YYYY-MM-DD') as attendance_date_str,
+                  s.start_time, s.end_time, s.is_cross_day
            FROM hrm_attendances a
            LEFT JOIN hrm_shifts s ON a.shift_id = s.id
            WHERE a.user_id = $1 AND (a.attendance_date = $2 OR a.attendance_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date - INTERVAL '1 day')
@@ -6059,17 +6082,38 @@ app.post('/api/attendances/clock-out', async (req, res) => {
         const endMins = (Number.isFinite(eH) ? eH : 16) * 60 + (Number.isFinite(eM) ? eM : 0);
         if (endMins < startMins) isCrossDay = true;
 
+        const witaNowDate = new Date(Date.now() + 8 * 3600000);
+        const currentWitaDateStr = witaNowDate.toISOString().slice(0, 10);
+
         let nowMins = 0;
         if (time && typeof time === 'string') {
           const [cH, cM] = time.split(':').map(Number);
           nowMins = (Number.isFinite(cH) ? cH : 0) * 60 + (Number.isFinite(cM) ? cM : 0);
         } else {
-          const witaDate = new Date(Date.now() + 8 * 3600000);
-          nowMins = witaDate.getUTCHours() * 60 + witaDate.getUTCMinutes();
+          nowMins = witaNowDate.getUTCHours() * 60 + witaNowDate.getUTCMinutes();
+        }
+
+        // Hitung selisih hari kalender antara tanggal ceklok masuk (attendance_date) dengan tanggal sekarang (WITA).
+        // Mencegah bug midnight wrap-around: misal Shift II Packing Plant (16:00 - 23:59 / 24:00) yang ceklok pulang
+        // di hari berikutnya pukul 00:07 WITA (dayDiff = 1 -> effectiveNowMins = 1447 >= 1440, sehingga VALID!).
+        const openAttDateStr = openAttForShift.rows[0]?.attendance_date_str || null;
+        let dayDiff = 0;
+        if (openAttDateStr && /^\d{4}-\d{2}-\d{2}$/.test(openAttDateStr)) {
+          const attUtcMs = Date.parse(`${openAttDateStr}T00:00:00Z`);
+          const nowUtcMs = Date.parse(`${currentWitaDateStr}T00:00:00Z`);
+          if (Number.isFinite(attUtcMs) && Number.isFinite(nowUtcMs)) {
+            dayDiff = Math.round((nowUtcMs - attUtcMs) / 86400000);
+          }
         }
 
         let isBeforeEndTime = false;
-        if (isCrossDay) {
+        if (openAttDateStr) {
+          const effectiveNowMins = nowMins + (dayDiff * 1440);
+          const effectiveEndMins = isCrossDay ? (endMins + 1440) : endMins;
+          if (effectiveNowMins < effectiveEndMins) {
+            isBeforeEndTime = true;
+          }
+        } else if (isCrossDay) {
           if (nowMins >= startMins || nowMins < endMins) {
             isBeforeEndTime = true;
           }
@@ -6083,7 +6127,9 @@ app.post('/api/attendances/clock-out', async (req, res) => {
         if (attRes.rows.length > 0 && attRes.rows[0].clock_in) {
           const [ciH, ciM] = attRes.rows[0].clock_in.split(':').map(Number);
           const ciTotal = (ciH || 0) * 60 + (ciM || 0);
-          const elapsed = nowMins >= ciTotal ? nowMins - ciTotal : (nowMins + 1440) - ciTotal;
+          const elapsed = openAttDateStr && dayDiff > 0
+            ? (nowMins + dayDiff * 1440) - ciTotal
+            : (nowMins >= ciTotal ? nowMins - ciTotal : (nowMins + 1440) - ciTotal);
           if (elapsed < 30) {
             return res.status(403).json({
               success: false,
@@ -6380,6 +6426,16 @@ app.post('/api/attendances/clock-out', async (req, res) => {
       }
     } catch (emErr) {
       console.warn('[Clock-out Emergency Overtime Sync Error]:', emErr.message);
+    }
+
+    // ⚡ AUTO-LEMBUR KHUSUS DIVISI PACKING PLANT & MATCHING PAOTERE (Tanggal Merah Nasional + Paotere 16:00-24:00)
+    if (updatedAttendance && validUserId) {
+      await syncPackingPlantPaotereAutoOvertime(
+        validUserId,
+        String(updatedAttendance.attendance_date || date || '').slice(0, 10),
+        String(updatedAttendance.clock_in || '').slice(0, 5),
+        String(time || updatedAttendance.clock_out || '').slice(0, 5)
+      ).catch((aoErr) => console.warn('[Auto-OT PackingPlant/Paotere CheckOut Warn]:', aoErr.message));
     }
 
     // ─── 3. EMERGENCY POST-SHIFT OVERTIME (DINONAKTIFKAN SESUAI KEBIJAKAN MANAJEMEN PT FRP) ───
@@ -9928,7 +9984,11 @@ app.post('/api/hrm/executive-approval/respond', async (req, res) => {
     let approverId = '09b38e8f-856c-43aa-a889-3dd1f05adb6c'; // Default Pimpinan ID
     let roleName = 'pimpinan';
 
-    if (approverRole === 'dirut' || (approverPhone && approverPhone.includes('8026'))) {
+    if (approverRole === 'superadmin' || (approverPhone && approverPhone.includes('4897'))) {
+      approverName = req.body.approverName || 'Superadmin PT FRP';
+      approverId = '09b38e8f-856c-43aa-a889-3dd1f05adb6c';
+      roleName = 'superadmin';
+    } else if (approverRole === 'dirut' || (approverPhone && approverPhone.includes('8026'))) {
       approverName = 'Alam AS simpuang ago, S.Sos (Direktur Utama)';
       approverId = 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5e';
       roleName = 'dirut';
@@ -9958,12 +10018,29 @@ app.post('/api/hrm/executive-approval/respond', async (req, res) => {
         });
       }
 
+      if (decision === 'approved') {
+        const overlapApproved = await pool.query(
+          `SELECT id, leave_type, start_date, end_date FROM hrm_leave_requests
+           WHERE user_id = $1 AND id != $2 AND status = 'approved'
+             AND (start_date <= $4::date AND end_date >= $3::date)
+           LIMIT 1`,
+          [leave.user_id, leave.id, leave.start_date, leave.end_date]
+        );
+        if (overlapApproved.rows.length > 0) {
+          return res.status(409).json({
+            success: false,
+            error: `Persetujuan ditolak: ${leave.applicant_name} sudah memiliki cuti (${overlapApproved.rows[0].leave_type}) yang disetujui pada rentang tanggal yang sama.`,
+          });
+        }
+      }
+
       const requestedDays = Number(leave.total_days || 1);
       const finalNotes = notes || (decision === 'approved'
         ? `Disetujui sah via WhatsApp One-Click oleh ${approverName}`
         : `Ditolak via WhatsApp oleh ${approverName}`);
 
-      await pool.query(`
+      // Atomic compare-and-swap: hanya 1 persetujuan yang bisa berhasil (cegah duplikat / race condition)
+      const atomicLeaveRes = await pool.query(`
         UPDATE hrm_leave_requests SET
           status = $1,
           approved_by = $2,
@@ -9974,8 +10051,16 @@ app.post('/api/hrm/executive-approval/respond', async (req, res) => {
           executive_approved_by_name = $5,
           executive_action_at = NOW(),
           updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $6 AND status = 'pending'
+        RETURNING id
       `, [decision, approverId, finalNotes, roleName, approverName, leave.id]);
+
+      if (atomicLeaveRes.rows.length === 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'Permohonan cuti ini sudah diproses sebelumnya oleh pejabat lain (proteksi anti-duplikat).',
+        });
+      }
 
       // SINKRONISASI KUOTA CUTI DATABASE POSTGRESQL (IDEMPOTEN & AUTO-REFUND ON REJECT)
       if (decision === 'approved' || decision === 'rejected') {
@@ -10049,11 +10134,32 @@ Status dan saldo kuota cuti di database telah tersinkronisasi otomatis.`;
         });
       }
 
+      if (decision === 'approved') {
+        if (isLeadershipSpecialFieldOfficer({ id: ot.user_id, nip: ot.applicant_nip })) {
+          return res.status(403).json({
+            success: false,
+            error: 'Sesuai kebijakan PT FRP, 3 Karyawan Tetap Khusus Pimpinan tidak diberlakukan lembur (SPKL).',
+          });
+        }
+        const dupOt = await pool.query(`
+          SELECT id FROM hrm_overtime_records
+          WHERE user_id = $1 AND date = $2::date AND id != $3::uuid AND status = 'approved'
+            AND ((start_time = $4 AND end_time = $5) OR (start_time < $5 AND end_time > $4))
+          LIMIT 1
+        `, [ot.user_id, ot.date, ot.id, ot.start_time, ot.end_time]);
+        if (dupOt.rows.length > 0) {
+          return res.status(409).json({
+            success: false,
+            error: `Persetujuan ditolak: ${ot.applicant_name} sudah memiliki lembur yang disetujui pada tanggal ${ot.date} di jam yang beririsan.`,
+          });
+        }
+      }
+
       const finalNotes = notes || (decision === 'approved'
         ? `Disetujui sah via WhatsApp One-Click oleh ${approverName}`
         : `Ditolak via WhatsApp oleh ${approverName}`);
 
-      await pool.query(`
+      const atomicOtRes = await pool.query(`
         UPDATE hrm_overtime_records SET
           status = $1,
           approved_by = $2,
@@ -10063,8 +10169,16 @@ Status dan saldo kuota cuti di database telah tersinkronisasi otomatis.`;
           executive_approved_by_name = $5,
           executive_action_at = NOW(),
           updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $6 AND status = 'pending'
+        RETURNING id
       `, [decision, approverId, finalNotes, roleName, approverName, ot.id]);
+
+      if (atomicOtRes.rows.length === 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'Pengajuan lembur ini sudah diproses sebelumnya oleh pejabat lain (proteksi anti-duplikat).',
+        });
+      }
 
       // Notifikasi ke pemohon
       if (ot.applicant_phone) {
@@ -10184,7 +10298,10 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
     }
 
     // Jika tidak ada token (misal langsung ketik "SETUJU" tanpa me-reply)
+    // Superadmin berhak menyetujui SEMUA pengajuan pending karyawan (reguler maupun petugas khusus),
+    // sedangkan Dirut & Pimpinan khusus untuk 3 Petugas Lapangan Khusus / pengajuan bertoken eksekutif.
     if (!targetLeave && !targetOvertime) {
+      const isSuperadminSender = roleName === 'superadmin';
       const pendingLeaveRes = await pool.query(`
         SELECT l.*,
                p.full_name as applicant_name, p.nip as applicant_nip, p.phone as applicant_phone,
@@ -10194,7 +10311,8 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
         LEFT JOIN hrm_divisions d ON p.division_id = d.id
         WHERE l.status = 'pending'
           AND (
-            l.user_id IN (
+            $1::boolean = true
+            OR l.user_id IN (
               'ebf10b16-ab2f-4b53-ab22-b3ffc00694db',
               '2ce41a19-0c65-45d3-913e-a68a02203fe2',
               '0a49f92e-5733-4b72-947c-7361f9490632'
@@ -10203,7 +10321,7 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
           )
         ORDER BY l.created_at DESC
         LIMIT 1
-      `);
+      `, [isSuperadminSender]);
       if (pendingLeaveRes.rows.length > 0) {
         targetLeave = pendingLeaveRes.rows[0];
       } else {
@@ -10216,7 +10334,8 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
           LEFT JOIN hrm_divisions d ON p.division_id = d.id
           WHERE ot.status = 'pending'
             AND (
-              ot.user_id IN (
+              $1::boolean = true
+              OR ot.user_id IN (
                 'ebf10b16-ab2f-4b53-ab22-b3ffc00694db',
                 '2ce41a19-0c65-45d3-913e-a68a02203fe2',
                 '0a49f92e-5733-4b72-947c-7361f9490632'
@@ -10225,7 +10344,7 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
             )
           ORDER BY ot.created_at DESC
           LIMIT 1
-        `);
+        `, [isSuperadminSender]);
         if (pendingOtRes.rows.length > 0) targetOvertime = pendingOtRes.rows[0];
       }
     }
@@ -10248,10 +10367,27 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
         return res.json({ success: false, error: `Permohonan sudah berstatus ${targetLeave.status}` });
       }
 
+      if (decision === 'approved') {
+        const overlapWaLeave = await pool.query(
+          `SELECT id, leave_type FROM hrm_leave_requests
+           WHERE user_id = $1 AND id != $2 AND status = 'approved'
+             AND (start_date <= $4::date AND end_date >= $3::date)
+           LIMIT 1`,
+          [targetLeave.user_id, targetLeave.id, targetLeave.start_date, targetLeave.end_date]
+        );
+        if (overlapWaLeave.rows.length > 0) {
+          await sendWhatsAppAlert({
+            phone: cleanSender,
+            message: `⚠️ *PERSETUJUAN DITOLAK (ANTI-DUPLIKAT)*\n\nKaryawan *${targetLeave.applicant_name}* sudah memiliki cuti yang disetujui pada rentang tanggal yang sama.`
+          });
+          return res.status(409).json({ success: false, error: 'Sudah ada cuti disetujui pada rentang tanggal yang sama' });
+        }
+      }
+
       const requestedDays = Number(targetLeave.total_days || 1);
       const finalNotes = note ? `Disetujui via Balasan WhatsApp: ${note}` : `Disetujui sah via Balasan WhatsApp oleh ${approverName}`;
 
-      await pool.query(`
+      const atomicWaLeave = await pool.query(`
         UPDATE hrm_leave_requests SET
           status = $1,
           approved_by = $2,
@@ -10262,8 +10398,13 @@ app.post(['/api/hrm/executive-approval/wa-inbound-action', '/api/whatsapp/webhoo
           executive_approved_by_name = $5,
           executive_action_at = NOW(),
           updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $6 AND status = 'pending'
+        RETURNING id
       `, [decision, approverId, finalNotes, roleName, approverName, targetLeave.id]);
+
+      if (atomicWaLeave.rows.length === 0) {
+        return res.status(409).json({ success: false, error: 'Permohonan cuti sudah diproses sebelumnya (anti-duplikat)' });
+      }
 
       let newUsedDays = Number(targetLeave.used_leave_days || 0);
       const annualQuota = Number(targetLeave.annual_leave_quota || 12);
@@ -10375,9 +10516,32 @@ ${note ? `Alasan: "${note}"\n` : ''}`;
         return res.json({ success: false, error: `Lembur sudah berstatus ${targetOvertime.status}` });
       }
 
+      if (decision === 'approved') {
+        if (isLeadershipSpecialFieldOfficer({ id: targetOvertime.user_id, nip: targetOvertime.applicant_nip })) {
+          await sendWhatsAppAlert({
+            phone: cleanSender,
+            message: `⚠️ *PERSETUJUAN DITOLAK*\n\nSesuai kebijakan PT FRP, 3 Karyawan Tetap Khusus Pimpinan tidak diberlakukan lembur (SPKL).`
+          });
+          return res.status(403).json({ success: false, error: '3 Karyawan Tetap Khusus Pimpinan tidak diberlakukan lembur' });
+        }
+        const dupWaOt = await pool.query(`
+          SELECT id FROM hrm_overtime_records
+          WHERE user_id = $1 AND date = $2::date AND id != $3::uuid AND status = 'approved'
+            AND ((start_time = $4 AND end_time = $5) OR (start_time < $5 AND end_time > $4))
+          LIMIT 1
+        `, [targetOvertime.user_id, targetOvertime.date, targetOvertime.id, targetOvertime.start_time, targetOvertime.end_time]);
+        if (dupWaOt.rows.length > 0) {
+          await sendWhatsAppAlert({
+            phone: cleanSender,
+            message: `⚠️ *PERSETUJUAN DITOLAK (ANTI-DUPLIKAT)*\n\nKaryawan *${targetOvertime.applicant_name}* sudah memiliki lembur yang disetujui pada tanggal ${targetOvertime.date} di jam yang beririsan.`
+          });
+          return res.status(409).json({ success: false, error: 'Sudah ada lembur disetujui pada tanggal dan jam yang beririsan' });
+        }
+      }
+
       const finalNotes = note ? `Disetujui via Balasan WhatsApp: ${note}` : `Disetujui sah via Balasan WhatsApp oleh ${approverName}`;
 
-      await pool.query(`
+      const atomicWaOt = await pool.query(`
         UPDATE hrm_overtime_records SET
           status = $1,
           approved_by = $2,
@@ -10387,8 +10551,13 @@ ${note ? `Alasan: "${note}"\n` : ''}`;
           executive_approved_by_name = $5,
           executive_action_at = NOW(),
           updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $6 AND status = 'pending'
+        RETURNING id
       `, [decision, approverId, finalNotes, roleName, approverName, targetOvertime.id]);
+
+      if (atomicWaOt.rows.length === 0) {
+        return res.status(409).json({ success: false, error: 'Pengajuan lembur sudah diproses sebelumnya (anti-duplikat)' });
+      }
 
       const otAckMsg =
 `✅ *LEMBUR BERHASIL DISETUJUI VIA WHATSAPP!*
@@ -10474,6 +10643,10 @@ app.post('/api/leaves', async (req, res) => {
     }
 
     const requestedDays = totalDays ? parseInt(totalDays, 10) : 1;
+    const sMsAll = Date.UTC(Number(String(startDate).slice(0, 4)), Number(String(startDate).slice(5, 7)) - 1, Number(String(startDate).slice(8, 10)));
+    const eMsAll = Date.UTC(Number(String(endDate).slice(0, 4)), Number(String(endDate).slice(5, 7)) - 1, Number(String(endDate).slice(8, 10)));
+    const inclusiveDaysAll = !isNaN(sMsAll) && !isNaN(eMsAll) && eMsAll >= sMsAll ? Math.round((eMsAll - sMsAll) / 86400000) + 1 : 1;
+    const normalizedRequestedDays = Math.max(requestedDays, inclusiveDaysAll);
     const type = leaveType || 'cuti_tahunan';
 
     const today = new Date();
@@ -10484,6 +10657,28 @@ app.post('/api/leaves', async (req, res) => {
 
     let finalReason = reason.trim();
     let isUrgentSubmission = false;
+
+    // Guard Anti-Double Approved Leave (berlaku juga untuk input manual Superadmin agar tidak ada cuti approved ganda di tanggal sama)
+    if (isAdminDirect && targetStatus === 'approved') {
+      const existingApprovedCheck = await pool.query(
+        `SELECT id, leave_type, start_date, end_date
+         FROM hrm_leave_requests
+         WHERE user_id = $1
+           AND status = 'approved'
+           AND (start_date <= $3::date AND end_date >= $2::date)
+         LIMIT 1`,
+        [validUserId, startDate, endDate]
+      );
+      if (existingApprovedCheck.rows.length > 0) {
+        const ex = existingApprovedCheck.rows[0];
+        const sStr = ex.start_date.toISOString ? ex.start_date.toISOString().slice(0, 10) : String(ex.start_date).slice(0, 10);
+        const eStr = ex.end_date.toISOString ? ex.end_date.toISOString().slice(0, 10) : String(ex.end_date).slice(0, 10);
+        return res.status(409).json({
+          success: false,
+          error: `Data cuti duplikat dicegah: ${userProfile.full_name} sudah memiliki cuti ${ex.leave_type} berstatus DISETUJUI pada periode ${sStr} s/d ${eStr}.`,
+        });
+      }
+    }
 
     // Guard Anti-Double Submission: Cegah pengajuan ganda untuk rentang tanggal yang sama
     if (!isAdminDirect) {
@@ -10521,17 +10716,45 @@ app.post('/api/leaves', async (req, res) => {
       }
     }
 
-    // Aturan Cuti Tahunan: Cek sisa kuota jika bukan bypass admin
+    // Aturan Baku PT. FRP: Jika kuota cuti tahunan HABIS atau tidak mencukupi, pengajuan OTOMATIS DITOLAK oleh sistem
     if (['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(type).toLowerCase()) && !isAdminDirect) {
-      const annualQuota = userProfile.annual_leave_quota ?? 12;
-      const usedDays = classifyFrpGroup(userProfile) !== 'OTHER'
+      const frpGrp = classifyFrpGroup(userProfile);
+      const officialDefaultQuota = frpGrp === 'SHIPMENT' ? 9 : 12;
+      const annualQuota = Number(userProfile.annual_leave_quota) > 0 ? Number(userProfile.annual_leave_quota) : officialDefaultQuota;
+
+      const sMs = Date.UTC(Number(String(startDate).slice(0, 4)), Number(String(startDate).slice(5, 7)) - 1, Number(String(startDate).slice(8, 10)));
+      const eMs = Date.UTC(Number(String(endDate).slice(0, 4)), Number(String(endDate).slice(5, 7)) - 1, Number(String(endDate).slice(8, 10)));
+      const inclusiveDays = !isNaN(sMs) && !isNaN(eMs) && eMs >= sMs ? Math.round((eMs - sMs) / 86400000) + 1 : 1;
+      const effectiveRequestedDays = Math.max(requestedDays, inclusiveDays);
+
+      const usedDays = frpGrp !== 'OTHER'
         ? await recalculateUserLeaveUsedDays(pool, validUserId)
         : (userProfile.used_leave_days || 0);
-      const remainingQuota = Math.max(0, annualQuota - usedDays);
-      if (requestedDays > remainingQuota) {
+
+      // Hitung juga pengajuan cuti tahunan yang masih berstatus pending agar tidak bisa tembus kuota
+      const pendingRes = await pool.query(
+        `SELECT COALESCE(SUM(total_days), 0) AS pending_days
+         FROM hrm_leave_requests
+         WHERE user_id = $1
+           AND status = 'pending'
+           AND LOWER(COALESCE(leave_type, '')) IN ('cuti_tahunan', 'annual_leave', 'cuti')`,
+        [validUserId]
+      );
+      const pendingDays = parseInt(pendingRes.rows[0]?.pending_days || 0, 10);
+      const remainingQuota = Math.max(0, annualQuota - usedDays - pendingDays);
+
+      if (remainingQuota <= 0) {
         return res.status(400).json({
           success: false,
-          error: `Sisa hak cuti tahunan Anda tidak mencukupi. Kuota tersisa: ${remainingQuota} hari, permohonan: ${requestedDays} hari.`,
+          autoRejected: true,
+          error: `Pengajuan cuti otomatis ditolak oleh sistem: Kuota cuti tahunan Anda sudah HABIS (0 / ${annualQuota} hari tersisa; terpakai ${usedDays} hari${pendingDays > 0 ? `, menunggu ${pendingDays} hari` : ''}).`,
+        });
+      }
+      if (effectiveRequestedDays > remainingQuota) {
+        return res.status(400).json({
+          success: false,
+          autoRejected: true,
+          error: `Pengajuan cuti otomatis ditolak oleh sistem: Durasi pengajuan (${effectiveRequestedDays} hari) melebihi sisa kuota cuti tahunan Anda (${remainingQuota} / ${annualQuota} hari tersisa).`,
         });
       }
 
@@ -10566,7 +10789,7 @@ app.post('/api/leaves', async (req, res) => {
       type,
       startDate,
       endDate,
-      requestedDays,
+      normalizedRequestedDays,
       finalReason,
       finalAttachment,
       validSubId,
@@ -10635,6 +10858,35 @@ app.post('/api/leaves', async (req, res) => {
       } catch (_) {}
     }
 
+    // Jika Superadmin/Admin langsung menyetujui cuti saat pengajuan (targetStatus === 'approved'):
+    // 1. Sinkronkan presensi pemohon (hrm_attendances) ke status Cuti/Izin/Sakit
+    // 2. Terbitkan otomatis SPKL lembur pengganti pos (shift_relief) & pewarisan geofence untuk karyawan pengganti!
+    if (targetStatus === 'approved') {
+      try {
+        await syncLeaveToAttendances(leaveRow);
+      } catch (syncErr) {
+        console.error('[POST /api/leaves syncLeaveToAttendances Error]:', syncErr.message);
+      }
+
+      const resolvedReliefUserId = validSubId || substituteProfile?.id || null;
+      if (!isSpecial3FieldOfficer && resolvedReliefUserId) {
+        try {
+          await assignReliefSubstituteHelper({
+            leaveId: leaveRow.id,
+            originalUserId: validUserId,
+            reliefUserId: resolvedReliefUserId,
+            startDate,
+            endDate,
+            notes: finalNotes || `Pengganti resmi cuti/izin ${typeLabel}`,
+            adminId: validApproverId,
+            adminName: adminName || 'Super Administrator',
+          });
+        } catch (subAssignErr) {
+          console.error('[POST /api/leaves assignReliefSubstituteHelper Error]:', subAssignErr.message);
+        }
+      }
+    }
+
     // 📢 NOTIFIKASI WHATSAPP KE SELURUH PIHAK: Pemohon, Pengganti, Korlap, K3, Admin, Superadmin, Pimpinan & Dirut
     await notifyAllPartiesViaWhatsApp({
       submissionType: typeLabel,
@@ -10654,6 +10906,10 @@ app.post('/api/leaves', async (req, res) => {
       } : (substituteName ? { fullName: substituteName, nip: substituteNip } : null)),
       reasonOrTask: finalReason,
       approvalLink: '/admin/approval?tab=leaves',
+      isDecision: targetStatus === 'approved',
+      decisionStatus: targetStatus === 'approved' ? 'approved' : 'pending',
+      approverName: targetStatus === 'approved' ? (adminName || 'Super Administrator') : undefined,
+      approvalNotes: targetStatus === 'approved' ? (finalNotes || '') : undefined,
       isSpecialOfficer: isSpecial3FieldOfficer,
       execToken,
       quota: quotaInfo,
@@ -10662,8 +10918,12 @@ app.post('/api/leaves', async (req, res) => {
     // In-App Notification Broadcast
     await broadcastNotification({
       recipientRoles: ['korlap', 'admin', 'k3', 'superadmin', 'pimpinan', 'dirut'],
-      title: `📋 Pengajuan ${typeLabel} Baru: ${userProfile.full_name}`,
-      message: `${userProfile.full_name} (${userProfile.division_name || 'Operasional'}) mengajukan ${typeLabel} ${requestedDays} hari (${startDate} s/d ${endDate}). Segera tetapkan petugas pengganti di menu Approval.`,
+      title: targetStatus === 'approved'
+        ? `✅ Cuti/Izin Disetujui Langsung: ${userProfile.full_name}`
+        : `📋 Pengajuan ${typeLabel} Baru: ${userProfile.full_name}`,
+      message: targetStatus === 'approved'
+        ? `${userProfile.full_name} (${userProfile.division_name || 'Operasional'}) disetujui ${typeLabel} ${requestedDays} hari (${startDate} s/d ${endDate})${substituteName ? ` dengan pengganti ${substituteName}` : ''}.`
+        : `${userProfile.full_name} (${userProfile.division_name || 'Operasional'}) mengajukan ${typeLabel} ${requestedDays} hari (${startDate} s/d ${endDate}). Segera tetapkan petugas pengganti di menu Approval.`,
       type: 'leave',
       link: '/admin/approval?tab=leaves',
       metadata: { leaveId: leaveRow.id, userId: validUserId, type, totalDays: requestedDays, isUrgent: isUrgentSubmission },
@@ -10687,6 +10947,141 @@ app.post('/api/leaves', async (req, res) => {
 });
 
 // DELETE /api/leaves/:id - Batalkan / Hapus Pengajuan Cuti dengan Rollback Kuota & Presensi Otomatis
+// PUT /api/leaves/:id — Edit pengajuan cuti/izin oleh Superadmin (termasuk pending, approved, maupun rejected)
+// Otomatis menyinkronkan hrm_attendances, hrm_leave_ledger, dan hrm_profiles.used_leave_days secara real-time.
+app.put('/api/leaves/:id', async (req, res) => {
+  const { id } = req.params;
+  const { leaveType, startDate, endDate, totalDays, reason, status, approvalNotes, editedBy } = req.body || {};
+
+  try {
+    const lRes = await pool.query(
+      `SELECT l.*, p.full_name, p.nip
+       FROM hrm_leave_requests l
+       JOIN hrm_profiles p ON l.user_id = p.id
+       WHERE l.id::text = $1 LIMIT 1`,
+      [id]
+    );
+    if (lRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Pengajuan cuti tidak ditemukan' });
+    }
+    const existing = lRes.rows[0];
+
+    const oldStart = String(existing.start_date instanceof Date ? existing.start_date.toISOString().slice(0, 10) : existing.start_date).slice(0, 10);
+    const oldEnd = String(existing.end_date instanceof Date ? existing.end_date.toISOString().slice(0, 10) : (existing.end_date || oldStart)).slice(0, 10);
+    const oldStatus = String(existing.status || 'pending').toLowerCase();
+
+    const nextType = (leaveType || existing.leave_type || 'cuti_tahunan').trim();
+    const nextStart = (startDate || oldStart).slice(0, 10);
+    const nextEnd = (endDate || oldEnd).slice(0, 10);
+    if (nextStart > nextEnd) {
+      return res.status(400).json({ success: false, error: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai' });
+    }
+
+    const sMs = Date.UTC(Number(nextStart.slice(0, 4)), Number(nextStart.slice(5, 7)) - 1, Number(nextStart.slice(8, 10)));
+    const eMs = Date.UTC(Number(nextEnd.slice(0, 4)), Number(nextEnd.slice(5, 7)) - 1, Number(nextEnd.slice(8, 10)));
+    const calcDays = Math.max(1, Math.round((eMs - sMs) / 86400000) + 1);
+    const nextTotalDays = totalDays && Number(totalDays) > 0 ? parseInt(totalDays, 10) : calcDays;
+    const nextReason = typeof reason === 'string' && reason.trim() ? reason.trim() : existing.reason;
+    const nextStatus = ['pending', 'approved', 'rejected'].includes(String(status || '').toLowerCase())
+      ? String(status).toLowerCase()
+      : oldStatus;
+    const nextApprovalNotes = typeof approvalNotes === 'string' ? approvalNotes : existing.approval_notes;
+
+    // 1. Update hrm_leave_requests
+    const updRes = await pool.query(
+      `UPDATE hrm_leave_requests
+       SET leave_type = $1,
+           start_date = $2::date,
+           end_date = $3::date,
+           total_days = $4,
+           reason = $5,
+           status = $6,
+           approval_notes = $7,
+           updated_at = NOW()
+       WHERE id = $8
+       RETURNING *`,
+      [nextType, nextStart, nextEnd, nextTotalDays, nextReason, nextStatus, nextApprovalNotes, existing.id]
+    );
+    const updated = updRes.rows[0];
+
+    // 2. Bersihkan catatan hrm_attendances lama (yang bukan hasil clock-in) pada rentang tanggal lama
+    const oldDates = [];
+    for (let d = new Date(`${oldStart}T00:00:00Z`); d <= new Date(`${oldEnd}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+      oldDates.push(d.toISOString().slice(0, 10));
+    }
+    const newDates = [];
+    for (let d = new Date(`${nextStart}T00:00:00Z`); d <= new Date(`${nextEnd}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+      newDates.push(d.toISOString().slice(0, 10));
+    }
+    const newDateSet = new Set(newDates);
+
+    for (const dtStr of oldDates) {
+      if (nextStatus !== 'approved' || !newDateSet.has(dtStr)) {
+        await pool.query(
+          `DELETE FROM hrm_attendances
+           WHERE user_id = $1 AND attendance_date = $2::date
+             AND clock_in IS NULL
+             AND LOWER(COALESCE(status, '')) IN ('cuti', 'sakit', 'izin')`,
+          [existing.user_id, dtStr]
+        );
+      }
+    }
+
+    // 3. Jika status baru = approved, sinkronkan status cuti/sakit/izin ke hrm_attendances pada rentang baru
+    if (nextStatus === 'approved') {
+      const typeLower = nextType.toLowerCase();
+      const attStatus =
+        typeLower.includes('sakit') || typeLower.includes('sick')
+          ? 'sakit'
+          : typeLower.includes('izin') || typeLower.includes('permission') || typeLower.includes('dinas')
+            ? 'izin'
+            : 'cuti';
+
+      for (const dtStr of newDates) {
+        const curAtt = await pool.query(
+          'SELECT id, clock_in FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date LIMIT 1',
+          [existing.user_id, dtStr]
+        );
+        if (curAtt.rows.length === 0) {
+          await pool.query(
+            `INSERT INTO hrm_attendances (user_id, attendance_date, status, notes, created_at, updated_at)
+             VALUES ($1, $2::date, $3, $4, NOW(), NOW())`,
+            [existing.user_id, dtStr, attStatus, `Diedit Superadmin (${editedBy || 'Superadmin'}): ${nextReason}`]
+          );
+        } else if (!curAtt.rows[0].clock_in) {
+          await pool.query(
+            `UPDATE hrm_attendances SET status = $1, notes = $2, updated_at = NOW() WHERE id = $3`,
+            [attStatus, `Diedit Superadmin (${editedBy || 'Superadmin'}): ${nextReason}`, curAtt.rows[0].id]
+          );
+        }
+      }
+    }
+
+    // 4. Sinkronkan ledger & rekalkulasi akurat used_leave_days karyawan di hrm_profiles
+    await pool.query('DELETE FROM hrm_leave_ledger WHERE leave_request_id = $1', [existing.id]).catch(() => {});
+    const isAnnual = nextType.toLowerCase().includes('tahunan') || nextType.toLowerCase() === 'annual_leave' || nextType.toLowerCase() === 'cuti';
+    if (nextStatus === 'approved' && isAnnual) {
+      await pool.query(
+        `INSERT INTO hrm_leave_ledger (user_id, leave_request_id, entry_type, days_delta, note, created_at)
+         VALUES ($1, $2, 'approved_edit', $3, $4, NOW())`,
+        [existing.user_id, existing.id, nextTotalDays, `Edit Superadmin: ${nextStart} s/d ${nextEnd} (${nextTotalDays} hari)`]
+      ).catch(() => {});
+    }
+    await recalculateUserLeaveUsedDays(pool, existing.user_id).catch((e) =>
+      console.warn('[Edit Leave Recalc Warn]:', e.message)
+    );
+
+    res.json({
+      success: true,
+      message: `Pengajuan cuti ${existing.full_name} berhasil diperbarui (${nextStart} s/d ${nextEnd}, ${nextTotalDays} hari, status: ${nextStatus}).`,
+      data: updated,
+    });
+  } catch (err) {
+    console.error('[PUT /api/leaves/:id Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.delete('/api/leaves/:id', async (req, res) => {
   const { id } = req.params;
 
@@ -10829,6 +11224,33 @@ app.put('/api/leaves/:id/status', async (req, res) => {
           error: `Karyawan ${leave.user_name} sudah memiliki permohonan cuti (${overlapApproved.rows[0].leave_type}) yang disetujui pada periode tanggal yang sama. Dilarang menyetujui pengajuan ganda.`,
         });
       }
+
+      // Guard Kuota Cuti Tahunan saat Persetujuan: cegah persetujuan jika kuota cuti tahunan karyawan sudah habis / tidak mencukupi
+      if (['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(leave.leave_type || '').toLowerCase())) {
+        const profRes = await pool.query(`SELECT * FROM hrm_profiles WHERE id = $1 LIMIT 1`, [leave.user_id]);
+        const prof = profRes.rows[0];
+        if (prof) {
+          const frpGrp = classifyFrpGroup(prof);
+          const defaultQ = frpGrp === 'SHIPMENT' ? 9 : 12;
+          const annualQuota = Number(prof.annual_leave_quota) > 0 ? Number(prof.annual_leave_quota) : defaultQ;
+          const usedDays = frpGrp !== 'OTHER'
+            ? await recalculateUserLeaveUsedDays(pool, leave.user_id)
+            : Number(prof.used_leave_days || 0);
+          const reqDays = Math.max(1, Number(leave.total_days || 1));
+          const isCurrentlyPending = String(leave.status || '').toLowerCase() === 'pending';
+          // Jika status saat ini masih 'pending', recalculateUserLeaveUsedDays / used_leave_days sudah menghitung reservasi pengajuan ini.
+          // Kurangi reqDays terlebih dahulu agar pengajuan yang sedang disetujui tidak dihitung ganda (double-count).
+          const usedDaysExcludingCurrent = isCurrentlyPending ? Math.max(0, usedDays - reqDays) : usedDays;
+          const remainingQuota = Math.max(0, annualQuota - usedDaysExcludingCurrent);
+          if (remainingQuota <= 0 || reqDays > remainingQuota) {
+            return res.status(400).json({
+              success: false,
+              autoRejected: true,
+              error: `Persetujuan otomatis ditolak: Kuota cuti tahunan ${leave.user_name} tidak mencukupi (tersisa ${remainingQuota} / ${annualQuota} hari, diajukan ${reqDays} hari).`,
+            });
+          }
+        }
+      }
     }
 
     // Aturan Zero Vacancy: Jika disetujui, pengganti wajib ada! (Kecuali 3 Petugas Lapangan Khusus Pimpinan)
@@ -10961,6 +11383,7 @@ app.put('/api/leaves/:id/status', async (req, res) => {
       finalSubNip = dailySubstitutes[0].substituteNip || dailySubstitutes[0].nip;
     }
 
+    // Atomic compare-and-swap: cegah double-approval / race condition antar pejabat (Superadmin / Korlap / K3 / Admin)
     const updateRes = await pool.query(`
       UPDATE hrm_leave_requests SET
         status = $1,
@@ -10973,8 +11396,16 @@ app.put('/api/leaves/:id/status', async (req, res) => {
         approved_at = NOW(),
         updated_at = NOW()
       WHERE id = $7
+        AND ($1::varchar != 'approved' OR status != 'approved')
       RETURNING *;
     `, [status, validApproverId || null, notes || null, validSubId || null, finalSubName || null, finalSubNip || null, leave.id]);
+
+    if (updateRes.rows.length === 0) {
+      return res.status(409).json({
+        success: false,
+        error: 'Permohonan cuti ini sudah disetujui sebelumnya oleh pejabat lain (proteksi anti-duplikat aktif).',
+      });
+    }
 
     // 1. Sinkronisasi ledger saldo cuti (tanpa potong ganda jika sudah dipotong saat submit; auto-refund jika ditolak)
     const updatedUsedDays = await recordLeaveDecisionLedger(pool, { leave, decision: status, approverName });
@@ -11882,6 +12313,23 @@ app.put('/api/overtime/:id/status', async (req, res) => {
     }
     const ot = oRes.rows[0];
 
+    // 🛡️ Guard Anti-Reapproval Lembur: cegah persetujuan ganda pada tiket SPKL yang sama
+    if (ot.status === 'approved' && status === 'approved') {
+      return res.status(409).json({
+        success: false,
+        error: 'Pengajuan lembur (SPKL) ini sudah berstatus DISETUJUI sebelumnya. Tidak diperbolehkan menyetujui ulang agar tidak terjadi data duplikat.',
+        isDuplicateApprovalBlocked: true,
+      });
+    }
+
+    // 🛡️ Aturan Khusus 3 Karyawan Tetap Pimpinan (Aslam, Samsi, Takdir): Dilarang lembur
+    if (status === 'approved' && isLeadershipSpecialFieldOfficer({ id: ot.user_id, nip: ot.user_nip })) {
+      return res.status(403).json({
+        success: false,
+        error: 'Sesuai kebijakan PT FRP, 3 Karyawan Tetap Khusus Pimpinan (Muh Aslam Faisal, La Unga Samsi, Takdir) tidak diberlakukan lembur (SPKL).',
+      });
+    }
+
     let validApproverId = null;
     if (approverId && UUID_REGEX.test(approverId)) {
       validApproverId = approverId;
@@ -11988,6 +12436,7 @@ app.put('/api/overtime/:id/status', async (req, res) => {
 
     const nextPhase = status === 'approved' ? 'in_progress' : 'rejected';
 
+    // Atomic compare-and-swap: hanya 1 persetujuan yang boleh berhasil pada tiket SPKL yang sama
     const updateRes = await pool.query(`
       UPDATE hrm_overtime_records SET
         status = $1::varchar,
@@ -12003,6 +12452,7 @@ app.put('/api/overtime/:id/status', async (req, res) => {
         started_at = CASE WHEN $1::varchar = 'approved' AND started_at IS NULL THEN NOW() ELSE started_at END,
         updated_at = NOW()
       WHERE id = $8::uuid
+        AND ($1::varchar != 'approved' OR status != 'approved')
       RETURNING *;
     `, [
       status,
@@ -12014,6 +12464,14 @@ app.put('/api/overtime/:id/status', async (req, res) => {
       notes || (status === 'approved' ? 'Disetujui oleh Super Administrator' : 'Ditolak'),
       id
     ]);
+
+    if (updateRes.rows.length === 0) {
+      return res.status(409).json({
+        success: false,
+        error: 'Pengajuan lembur (SPKL) ini sudah disetujui sebelumnya oleh pejabat lain (proteksi anti-duplikat aktif).',
+        isDuplicateApprovalBlocked: true,
+      });
+    }
 
     // 📢 NOTIFIKASI WHATSAPP KE SELURUH PIHAK: Pemohon, Korlap, K3, Admin, Superadmin, Pimpinan & Dirut
     // Kebijakan PT FRP: Informasi nominal dirahasiakan dari teks pengumuman/karyawan
@@ -14211,16 +14669,22 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
 
     const upahVal = Number(row.base_salary || 4045050);
     const lemburVal = Number(row.total_overtime_pay || 0);
-    const grossVal = upahVal + lemburVal + pesangonVal;
+    const grossVal = Number(row.gross_income || (upahVal + lemburVal + pesangonVal));
 
-    let bpjsTkVal = Number(row.bpjs_ketenagakerjaan_deduction);
-    let bpjsKesVal = Number(row.bpjs_kesehatan_deduction);
+    let bpjsTkVal = Number(row.bpjs_ketenagakerjaan_deduction || 0);
+    let bpjsKesVal = Number(row.bpjs_kesehatan_deduction || 0);
+    const bpjsKesKelVal = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
     if (!bpjsTkVal || bpjsTkVal === 121351) bpjsTkVal = Math.round(upahVal * 0.03);
     if (!bpjsKesVal || bpjsKesVal === 40450) bpjsKesVal = Math.round(upahVal * 0.01);
 
     const alpaVal = Number(row.absence_deduction || 0);
-    const totDeductVal = bpjsTkVal + bpjsKesVal + alpaVal;
-    const netVal = grossVal - totDeductVal;
+    const lateVal = Number(row.late_deduction || 0);
+    const totDeductVal = row.total_deductions !== undefined && row.total_deductions !== null
+      ? Number(row.total_deductions)
+      : (bpjsTkVal + bpjsKesVal + bpjsKesKelVal + alpaVal + lateVal);
+    const netVal = row.net_salary !== undefined && row.net_salary !== null
+      ? Number(row.net_salary)
+      : (grossVal - totDeductVal);
 
     res.json({
       success: true,
@@ -14258,6 +14722,8 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
         bpjsTkAmount: bpjsTkVal,
         bpjsKesLabel: 'BPJS Kesehatan 1%',
         bpjsKesAmount: bpjsKesVal,
+        bpjsKesKeluargaLabel: 'BPJS Kesehatan Keluarga',
+        bpjsKesKeluargaAmount: bpjsKesKelVal,
         alpaDays: Number(row.alpa_days || 0),
         alpaRate: Number(row.alpa_rate || 155000),
         alpaAmount: alpaVal,
@@ -14265,6 +14731,7 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
         deductions: [
           { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTkVal },
           { label: 'BPJS Kesehatan 1%', amount: bpjsKesVal },
+          ...(bpjsKesKelVal > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKelVal }] : []),
           { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaVal }
         ],
         netSalary: netVal,
@@ -14344,19 +14811,44 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
     const isTabunganPesangonPrint = row.severance_scheme === 'tabungan' || (seqNoPrint > 0 && seqNoPrint <= 33);
     const rawPesangonPrint = Number(row.pesangon_amount || 0);
     const pesangonAmount = isTabunganPesangonPrint ? 0 : rawPesangonPrint;
-    const grossEarnings = upah + lembur + pesangonAmount;
+    const grossEarnings = Number(row.gross_income || (upah + lembur + pesangonAmount));
 
-    const bpjsTk = upah === 4045050 ? 121351 : Math.round(upah * 0.03);
-    const bpjsKes = upah === 4045050 ? 40450 : Math.round(upah * 0.01);
+    const bpjsTk = Number(row.bpjs_ketenagakerjaan_deduction || 0) || (upah === 4045050 ? 121352 : Math.round(upah * 0.03));
+    const bpjsKes = Number(row.bpjs_kesehatan_deduction || 0) || (upah === 4045050 ? 40451 : Math.round(upah * 0.01));
+    const bpjsKesKeluarga = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
     const alpaDays = Number(row.alpa_days || 0);
     const alpaRate = Number(row.alpa_rate || 155000);
     const alpaAmount = Number(row.absence_deduction || 0);
-    const totalDeductions = (upah === 4045050 ? 161802 : (bpjsTk + bpjsKes)) + alpaAmount;
-    const netSalary = grossEarnings - totalDeductions;
+    const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
+      ? Number(row.total_deductions)
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount);
+    const netSalary = row.net_salary !== undefined && row.net_salary !== null
+      ? Number(row.net_salary)
+      : (grossEarnings - totalDeductions);
 
     const printedDateStr = row.printed_date
-      ? new Date(row.printed_date).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
-      : new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+      ? new Date(row.printed_date).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
+      : new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+
+    // Terbilang nominal Rupiah Indonesia untuk Slip Gaji Cetak
+    const toTerbilangPrint = (n) => {
+      const units = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
+      const conv = (num) => {
+        const x = Math.floor(Math.abs(num));
+        if (x < 12) return units[x];
+        if (x < 20) return `${units[x - 10]} Belas`;
+        if (x < 100) return `${units[Math.floor(x / 10)]} Puluh${x % 10 ? ' ' + conv(x % 10) : ''}`;
+        if (x < 200) return `Seratus${x - 100 ? ' ' + conv(x - 100) : ''}`;
+        if (x < 1000) return `${units[Math.floor(x / 100)]} Ratus${x % 100 ? ' ' + conv(x % 100) : ''}`;
+        if (x < 2000) return `Seribu${x - 1000 ? ' ' + conv(x - 1000) : ''}`;
+        if (x < 1000000) return `${conv(Math.floor(x / 1000))} Ribu${x % 1000 ? ' ' + conv(x % 1000) : ''}`;
+        if (x < 1000000000) return `${conv(Math.floor(x / 1000000))} Juta${x % 1000000 ? ' ' + conv(x % 1000000) : ''}`;
+        return `${conv(Math.floor(x / 1000000000))} Miliar${x % 1000000000 ? ' ' + conv(x % 1000000000) : ''}`;
+      };
+      if (!n || n <= 0) return 'Nol Rupiah';
+      return `${conv(Math.round(n)).replace(/\s+/g, ' ').trim()} Rupiah`;
+    };
+    const netSalaryTerbilang = toTerbilangPrint(netSalary);
 
     // Read Logo as base64 for instant offline rendering
     let logoDataUrl = '';
@@ -14619,15 +15111,16 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
     <button class="btn-print" onclick="window.print()">🖨️ Cetak / Simpan PDF</button>
   </div>
 
-  <div class="slip-wrapper">
+  <div class="slip-wrapper" style="position:relative; overflow:hidden;">
+    ${logoDataUrl ? `<div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none; z-index:0;"><img src="${logoDataUrl}" alt="" style="width:240px; height:240px; object-fit:contain; opacity:0.08;"></div>` : ''}
+    <div style="position:relative; z-index:1;">
     <!-- Header Box -->
     <div class="header-box">
       <div class="header-top">
         <div class="header-company">
           ${logoDataUrl ? `<img src="${logoDataUrl}" class="company-logo" alt="Logo FRP">` : ''}
           <div class="company-name">
-            <div class="company-name-underline">PT. FAWWAZ RESKI</div>
-            <div class="company-name-bold">PERWIRA</div>
+            <div class="company-name-underline" style="white-space:nowrap;">PT. FAWWAZ RESKI PERWIRA</div>
           </div>
         </div>
         <div class="header-title">
@@ -14697,19 +15190,15 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
             <span class="col-sep">:</span>
             <span class="col-val">Rp ${fmt(bpjsKes)}</span>
           </div>
+          ${bpjsKesKeluarga > 0 ? `<div class="col-row">
+            <span class="col-label">BPJS Kesehatan Keluarga</span>
+            <span class="col-sep">:</span>
+            <span class="col-val">Rp ${fmt(bpjsKesKeluarga)}</span>
+          </div>` : ''}
           <div class="col-row">
-            <span class="col-label" style="display:flex; align-items:center; gap:6px;">
-              <span>Presensi / Alpa</span>
-              <span style="font-weight:bold;">:</span>
-              <span style="font-weight:normal;">${alpaDays > 0 ? `${alpaDays} Hari @` : 'Hari @'}</span>
-            </span>
+            <span class="col-label">Presensi / Alpa${alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}</span>
             <span class="col-sep">:</span>
             <span class="col-val">${alpaAmount > 0 ? 'Rp ' + fmt(alpaAmount) : 'Rp &nbsp; &nbsp; &nbsp; -'}</span>
-          </div>
-          <div class="col-row">
-            <span class="col-label"></span>
-            <span class="col-sep">:</span>
-            <span class="col-val"></span>
           </div>
         </div>
         <div class="col-footer">
@@ -14720,13 +15209,28 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
       </div>
     </div>
 
-    <!-- Jumlah Gaji Box -->
-    <div class="total-thp-wrapper">
-      <div class="total-thp-box">
+    <!-- Jumlah Gaji & Terbilang Box -->
+    <div class="total-thp-wrapper" style="display:flex; justify-content:space-between; align-items:stretch; gap:10px;">
+      <div style="flex:1; border:2px solid #000; padding:6px 10px; display:flex; flex-direction:column; justify-content:center; background:rgba(255,255,255,0.85);">
+        <span style="font-size:10px; font-weight:800; text-transform:uppercase; color:#475569;">Terbilang :</span>
+        <span style="font-size:12px; font-weight:600; font-style:italic; margin-top:2px;">${netSalaryTerbilang}</span>
+      </div>
+      <div class="total-thp-box" style="flex:1; width:auto;">
         <span class="thp-label">Jumlah Gaji</span>
         <span class="thp-sep">:</span>
         <span class="thp-val">Rp ${fmt(netSalary)}</span>
       </div>
+    </div>
+    <div style="margin-top:12px; display:flex; justify-content:flex-end; padding:6px 14px 4px 14px;">
+      <div style="text-align:center; min-width:230px;">
+        <div style="font-size:12px; font-weight:800;">PT. FAWWAZ RESKI PERWIRA</div>
+        <div style="height:64px;"></div>
+        <div style="font-size:12.5px; font-weight:900; text-decoration:underline; text-underline-offset:3px;">Alam AS Simpuang Ago, S.Sos</div>
+      </div>
+    </div>
+    <div style="margin-top:8px; border-top:1px dashed #94a3b8; padding-top:6px; font-size:10.5px; font-style:italic; color:#475569; line-height:1.45;">
+      Catatan: Untuk salinan fisik (printout) slip gaji resmi yang telah dilengkapi tanda tangan dan stempel perusahaan, silakan berkoordinasi secara langsung dengan Staf Administrasi (Admin Staff).
+    </div>
     </div>
   </div>
 
@@ -15093,7 +15597,8 @@ app.get('/api/superadmin/live-overview', async (req, res) => {
     // 1. Query paralel PostgreSQL untuk tepat 83 personil resmi + seluruh data bulan berjalan
     const [profilesRes, attsRes, schedsRes, leavesRes, otsRes, pendingRes] = await Promise.all([
       pool.query(`
-        SELECT p.id, p.full_name, p.nip, p.email, p.operational_group, p.avatar_url,
+        SELECT p.id, p.full_name, p.nip, p.email, p.operational_group,
+               CASE WHEN (p.avatar_url IS NOT NULL OR p.face_photo_url IS NOT NULL) THEN '/api/users/' || p.id || '/avatar' ELSE NULL END as avatar_url,
                p.custom_start_time, p.custom_end_time,
                (p.face_descriptor IS NOT NULL) as has_face_desc,
                (p.face_enrolled_photo IS NOT NULL) as has_face_photo,
@@ -15776,6 +16281,355 @@ app.put('/api/kepala-regu/bulk-assign', async (req, res) => {
 // ─── SHIFT SWAP: ALL SUBMISSIONS (for Approval Panel) ─────────────────────────
 
 // GET /api/shift-swaps/all — get all shift swaps for approval (korlap/kepala_regu)
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔄 FITUR KHUSUS: TUKAR SHIFT ANTAR REKAN DIVISI WISMA MAKASSAR (PEER-TO-PEER)
+// Alur: Rekan A ajukan di PWA -> Rekan B (sesama Wisma Makassar) Setujui di PWA
+//       -> Jadwal hrm_employee_schedules keduanya otomatis tertukar atomik
+//       + Notifikasi WA & In-App ke Admin/Korlap & kedua karyawan.
+// ═══════════════════════════════════════════════════════════════════════════════
+const WISMA_MAKASSAR_NIPS = new Set(['FR07010', 'FR07015', 'FR07026', 'FR07027', 'FR07032']);
+function isWismaMakassarEmployee(row) {
+  if (!row) return false;
+  const divLow = String(row.division_name || '').toLowerCase();
+  const nipUp = String(row.nip || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return divLow.includes('wisma makassar') || WISMA_MAKASSAR_NIPS.has(nipUp);
+}
+
+app.get('/api/wisma-makassar/shift-swaps', async (req, res) => {
+  try {
+    const rawUserId = String(req.query.userId || '').trim();
+    if (!rawUserId) return res.status(400).json({ success: false, error: 'userId wajib diisi' });
+
+    let validUserId = rawUserId;
+    if (!UUID_REGEX.test(rawUserId)) {
+      const u = await pool.query(
+        'SELECT id FROM hrm_profiles WHERE LOWER(email) = LOWER($1) OR LOWER(nip) = LOWER($1) LIMIT 1',
+        [rawUserId]
+      );
+      if (u.rows.length > 0) validUserId = u.rows[0].id;
+    }
+
+    const meRes = await pool.query(`
+      SELECT p.id, p.nip, p.full_name, p.phone, p.division_id, d.name AS division_name
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON d.id = p.division_id
+      WHERE p.id = $1 LIMIT 1
+    `, [validUserId]);
+    const me = meRes.rows[0];
+    if (!me || !isWismaMakassarEmployee(me)) {
+      return res.json({ success: true, eligible: false, colleagues: [], mySchedules: [], incoming: [], history: [] });
+    }
+
+    const colleaguesRes = await pool.query(`
+      SELECT p.id, p.nip, p.full_name, p.phone, d.name AS division_name
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON d.id = p.division_id
+      WHERE p.is_active = true
+        AND p.id <> $1
+        AND (LOWER(COALESCE(d.name, '')) LIKE '%wisma makassar%' OR UPPER(p.nip) = ANY($2::text[]))
+      ORDER BY p.full_name ASC
+    `, [validUserId, Array.from(WISMA_MAKASSAR_NIPS)]);
+
+    const allIds = [validUserId, ...colleaguesRes.rows.map((c) => c.id)];
+    const schedRes = await pool.query(`
+      SELECT user_id, schedule_date::text AS schedule_date, shift_id, shift_code, shift_name, start_time, end_time, is_off
+      FROM hrm_employee_schedules
+      WHERE user_id = ANY($1::uuid[])
+        AND schedule_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date
+        AND schedule_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date + INTERVAL '21 days'
+      ORDER BY schedule_date ASC
+    `, [allIds]);
+
+    const schedByUser = new Map();
+    for (const s of schedRes.rows) {
+      const list = schedByUser.get(s.user_id) || [];
+      list.push(s);
+      schedByUser.set(s.user_id, list);
+    }
+
+    const colleagues = colleaguesRes.rows.map((c) => ({
+      ...c,
+      schedules: schedByUser.get(c.id) || [],
+    }));
+
+    const swapsRes = await pool.query(`
+      SELECT s.id, s.requester_id, s.substitute_id, s.swap_date::text AS swap_date,
+             s.original_shift, s.target_shift, s.reason, s.peer_status, s.supervisor_status,
+             s.status, s.approval_notes, s.created_at, s.updated_at,
+             r.full_name AS requester_name, r.nip AS requester_nip,
+             sub.full_name AS substitute_name, sub.nip AS substitute_nip
+      FROM hrm_shift_swaps s
+      JOIN hrm_profiles r ON r.id = s.requester_id
+      LEFT JOIN hrm_profiles sub ON sub.id = s.substitute_id
+      WHERE (s.requester_id = $1 OR s.substitute_id = $1)
+      ORDER BY s.created_at DESC
+      LIMIT 30
+    `, [validUserId]);
+
+    const incoming = swapsRes.rows.filter(
+      (x) => x.substitute_id === validUserId && String(x.peer_status || '').toLowerCase() === 'pending'
+    );
+
+    return res.json({
+      success: true,
+      eligible: true,
+      me: { id: me.id, nip: me.nip, full_name: me.full_name, division_name: me.division_name },
+      colleagues,
+      mySchedules: schedByUser.get(validUserId) || [],
+      incoming,
+      history: swapsRes.rows,
+    });
+  } catch (err) {
+    console.error('[GET /api/wisma-makassar/shift-swaps Error]:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/wisma-makassar/shift-swaps', async (req, res) => {
+  try {
+    const { requesterId, substituteId, swapDate, reason } = req.body || {};
+    if (!requesterId || !substituteId || !swapDate) {
+      return res.status(400).json({ success: false, error: 'Pemohon, rekan tujuan, dan tanggal tukar shift wajib diisi.' });
+    }
+    if (requesterId === substituteId) {
+      return res.status(400).json({ success: false, error: 'Tidak dapat menukar shift dengan diri sendiri.' });
+    }
+
+    const profsRes = await pool.query(`
+      SELECT p.id, p.nip, p.full_name, p.phone, d.name AS division_name
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON d.id = p.division_id
+      WHERE p.id = ANY($1::uuid[])
+    `, [[requesterId, substituteId]]);
+
+    const requester = profsRes.rows.find((p) => p.id === requesterId);
+    const substitute = profsRes.rows.find((p) => p.id === substituteId);
+
+    if (!requester || !substitute) {
+      return res.status(404).json({ success: false, error: 'Data karyawan tidak ditemukan.' });
+    }
+    if (!isWismaMakassarEmployee(requester) || !isWismaMakassarEmployee(substitute)) {
+      return res.status(403).json({ success: false, error: 'Fitur tukar shift antar rekan ini khusus untuk Divisi Wisma Makassar.' });
+    }
+
+    // Cegah duplikasi pengajuan pending pada tanggal yang sama
+    const dupRes = await pool.query(`
+      SELECT id FROM hrm_shift_swaps
+      WHERE swap_date = $1::date
+        AND peer_status = 'pending'
+        AND ((requester_id = $2 AND substitute_id = $3) OR (requester_id = $3 AND substitute_id = $2))
+      LIMIT 1
+    `, [swapDate, requesterId, substituteId]);
+    if (dupRes.rows.length > 0) {
+      return res.status(409).json({ success: false, error: 'Sudah ada permintaan tukar shift yang sedang menunggu persetujuan untuk tanggal tersebut.' });
+    }
+
+    // Ambil jadwal kedua karyawan pada swapDate
+    const schRes = await pool.query(`
+      SELECT user_id, shift_code, shift_name, start_time, end_time, is_off
+      FROM hrm_employee_schedules
+      WHERE user_id = ANY($1::uuid[]) AND schedule_date = $2::date
+    `, [[requesterId, substituteId], swapDate]);
+    const fmtShift = (row) => {
+      if (!row) return 'Belum Terjadwal';
+      if (row.is_off) return 'OFF (Libur)';
+      return `${row.shift_name || row.shift_code} (${row.start_time || ''}-${row.end_time || ''})`;
+    };
+    const reqShiftLabel = fmtShift(schRes.rows.find((r) => r.user_id === requesterId));
+    const subShiftLabel = fmtShift(schRes.rows.find((r) => r.user_id === substituteId));
+
+    const ins = await pool.query(`
+      INSERT INTO hrm_shift_swaps (
+        requester_id, substitute_id, swap_date, original_shift, target_shift, reason,
+        peer_status, supervisor_status, status, danru_status, korlap_status
+      ) VALUES ($1, $2, $3::date, $4, $5, $6, 'pending', 'pending', 'pending_peer', 'auto_passed', 'auto_passed')
+      RETURNING *
+    `, [requesterId, substituteId, swapDate, reqShiftLabel, subShiftLabel, String(reason || 'Tukar shift antar rekan Wisma Makassar').trim()]);
+
+    const swapRow = ins.rows[0];
+
+    // Notifikasi WA & In-App ke rekan tujuan
+    if (substitute.phone) {
+      const waPeer = `🔄 *PERMINTAAN TUKAR SHIFT WISMA MAKASSAR*\n\n` +
+        `Halo *${substitute.full_name}*,\n` +
+        `Rekan Anda *${requester.full_name}* (${requester.nip}) mengajukan tukar shift untuk tanggal *${swapDate}*:\n\n` +
+        `• Jadwal ${requester.full_name}: ${reqShiftLabel}\n` +
+        `• Jadwal Anda: ${subShiftLabel}\n` +
+        `• Alasan: "${swapRow.reason}"\n\n` +
+        `Silakan buka aplikasi HRM (Menu *Aktivitas → Tukar Shift*) untuk **Menyetujui** atau **Menolak**. Jika disetujui, jadwal otomatis tertukar.`;
+      sendWhatsAppAlert({ phone: substitute.phone, message: waPeer }).catch(() => null);
+    }
+
+    await pool.query(
+      `INSERT INTO hrm_notifications (user_id, title, message, type, metadata)
+       VALUES ($1, $2, $3, 'swap', $4::jsonb)`,
+      [
+        substituteId,
+        '🔄 Permintaan Tukar Shift Wisma Makassar',
+        `${requester.full_name} mengajak tukar shift pada ${swapDate} (${reqShiftLabel} ⇄ ${subShiftLabel}).`,
+        JSON.stringify({ swapId: swapRow.id, swapDate, requesterId, scope: 'wisma_makassar' }),
+      ]
+    ).catch(() => null);
+
+    return res.json({ success: true, data: swapRow, message: `Permintaan tukar shift berhasil dikirim ke ${substitute.full_name}.` });
+  } catch (err) {
+    console.error('[POST /api/wisma-makassar/shift-swaps Error]:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.put('/api/wisma-makassar/shift-swaps/:id/respond', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const swapId = req.params.id;
+    const { responderId, action, notes } = req.body || {};
+    if (!responderId || !['approve', 'reject'].includes(String(action || '').toLowerCase())) {
+      return res.status(400).json({ success: false, error: 'responderId dan action (approve/reject) wajib diisi.' });
+    }
+
+    const swapRes = await client.query(`
+      SELECT s.*,
+             r.full_name AS requester_name, r.nip AS requester_nip, r.phone AS requester_phone,
+             sub.full_name AS substitute_name, sub.nip AS substitute_nip, sub.phone AS substitute_phone
+      FROM hrm_shift_swaps s
+      JOIN hrm_profiles r ON r.id = s.requester_id
+      JOIN hrm_profiles sub ON sub.id = s.substitute_id
+      WHERE s.id = $1 LIMIT 1
+    `, [swapId]);
+    const swap = swapRes.rows[0];
+    if (!swap) {
+      return res.status(404).json({ success: false, error: 'Data permintaan tukar shift tidak ditemukan.' });
+    }
+    if (swap.substitute_id !== responderId) {
+      return res.status(403).json({ success: false, error: 'Hanya rekan tujuan tukar shift yang dapat merespons permintaan ini.' });
+    }
+    if (String(swap.peer_status || '').toLowerCase() !== 'pending') {
+      return res.status(409).json({ success: false, error: 'Permintaan tukar shift ini sudah diproses sebelumnya.' });
+    }
+
+    const swapDateStr = typeof swap.swap_date === 'string'
+      ? swap.swap_date.slice(0, 10)
+      : swap.swap_date.toISOString().slice(0, 10);
+
+    if (String(action).toLowerCase() === 'reject') {
+      await client.query(`
+        UPDATE hrm_shift_swaps SET
+          peer_status = 'rejected',
+          supervisor_status = 'rejected',
+          status = 'rejected',
+          approved_by = $1,
+          approval_notes = $2,
+          updated_at = NOW()
+        WHERE id = $3
+      `, [responderId, String(notes || 'Ditolak oleh rekan tujuan').trim(), swapId]);
+
+      if (swap.requester_phone) {
+        sendWhatsAppAlert({
+          phone: swap.requester_phone,
+          message: `❌ *TUKAR SHIFT DITOLAK*\n\nHalo *${swap.requester_name}*,\nPermintaan tukar shift Anda pada *${swapDateStr}* dengan *${swap.substitute_name}* tidak dapat disetujui.\nCatatan: "${notes || 'Tidak tersedia'}"`,
+        }).catch(() => null);
+      }
+      return res.json({ success: true, status: 'rejected', message: 'Permintaan tukar shift telah ditolak.' });
+    }
+
+    // APPROVE: Tukar jadwal hrm_employee_schedules secara atomik dalam 1 transaksi DB
+    await client.query('BEGIN');
+
+    const schRes = await client.query(`
+      SELECT * FROM hrm_employee_schedules
+      WHERE user_id = ANY($1::uuid[]) AND schedule_date = $2::date
+      FOR UPDATE
+    `, [[swap.requester_id, swap.substitute_id], swapDateStr]);
+
+    const schReq = schRes.rows.find((r) => r.user_id === swap.requester_id) || null;
+    const schSub = schRes.rows.find((r) => r.user_id === swap.substitute_id) || null;
+
+    const defaultOff = {
+      shift_id: null,
+      shift_code: 'OFF',
+      shift_name: 'Libur / Off',
+      start_time: '00:00',
+      end_time: '00:00',
+      duration_hours: 0,
+      is_night_shift: false,
+      is_off: true,
+    };
+
+    const newForReq = schSub || defaultOff;
+    const newForSub = schReq || defaultOff;
+    const swapNote = `Tukar Shift Wisma Makassar (${swap.requester_name} ⇄ ${swap.substitute_name})`;
+
+    const upsertSchedule = async (uid, tpl) => {
+      await client.query(`
+        INSERT INTO hrm_employee_schedules (
+          user_id, schedule_date, shift_id, shift_code, shift_name,
+          start_time, end_time, duration_hours, is_night_shift, is_off, notes
+        ) VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        ON CONFLICT (user_id, schedule_date) DO UPDATE SET
+          shift_id = EXCLUDED.shift_id,
+          shift_code = EXCLUDED.shift_code,
+          shift_name = EXCLUDED.shift_name,
+          start_time = EXCLUDED.start_time,
+          end_time = EXCLUDED.end_time,
+          duration_hours = EXCLUDED.duration_hours,
+          is_night_shift = EXCLUDED.is_night_shift,
+          is_off = EXCLUDED.is_off,
+          notes = EXCLUDED.notes,
+          updated_at = NOW()
+      `, [
+        uid, swapDateStr, tpl.shift_id || null, tpl.shift_code || 'OFF', tpl.shift_name || 'Libur / Off',
+        tpl.start_time || '00:00', tpl.end_time || '00:00', Number(tpl.duration_hours) || 0,
+        Boolean(tpl.is_night_shift), Boolean(tpl.is_off), swapNote,
+      ]);
+    };
+
+    await upsertSchedule(swap.requester_id, newForReq);
+    await upsertSchedule(swap.substitute_id, newForSub);
+
+    await client.query(`
+      UPDATE hrm_shift_swaps SET
+        peer_status = 'accepted',
+        supervisor_status = 'approved',
+        status = 'approved',
+        approved_by = $1,
+        approval_notes = $2,
+        updated_at = NOW()
+      WHERE id = $3
+    `, [responderId, String(notes || 'Disetujui rekan Wisma Makassar (Jadwal otomatis tertukar)').trim(), swapId]);
+
+    await client.query('COMMIT');
+
+    // Kirim notifikasi ke pemohon + Admin/Korlap
+    if (swap.requester_phone) {
+      sendWhatsAppAlert({
+        phone: swap.requester_phone,
+        message: `✅ *TUKAR SHIFT DISETUJUI & OTOMATIS TERTUKAR*\n\nHalo *${swap.requester_name}*,\n*${swap.substitute_name}* telah menyetujui tukar shift pada *${swapDateStr}*.\n\nJadwal baru Anda: *${newForReq.is_off ? 'OFF (Libur)' : `${newForReq.shift_name} (${newForReq.start_time}-${newForReq.end_time})`}*\nJadwal ${swap.substitute_name}: *${newForSub.is_off ? 'OFF (Libur)' : `${newForSub.shift_name} (${newForSub.start_time}-${newForSub.end_time})`}*`,
+      }).catch(() => null);
+    }
+
+    await broadcastNotification({
+      recipientRoles: ['superadmin', 'admin', 'korlap'],
+      title: '🔄 Tukar Shift Wisma Makassar Selesai',
+      message: `${swap.requester_name} (${swap.requester_nip}) dan ${swap.substitute_name} (${swap.substitute_nip}) resmi bertukar shift untuk tanggal ${swapDateStr}. Jadwal roster telah diperbarui otomatis.`,
+      type: 'swap',
+      link: '/admin/monitoring',
+      metadata: { swapId, swapDate: swapDateStr, scope: 'wisma_makassar' },
+    }).catch(() => null);
+
+    return res.json({
+      success: true,
+      status: 'approved',
+      message: `Tukar shift disetujui! Jadwal ${swap.requester_name} dan ${swap.substitute_name} pada ${swapDateStr} telah otomatis tertukar.`,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => null);
+    console.error('[PUT /api/wisma-makassar/shift-swaps/:id/respond Error]:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  } finally {
+    client.release();
+  }
+});
+
 app.get('/api/shift-swaps/all', async (req, res) => {
   const { status, role, userId, divisionId } = req.query;
   try {
@@ -16042,6 +16896,67 @@ app.get('/api/analytics/self', async (req, res) => {
 // (These override the previous implementations to add division scope)
 
 // ─── EMPLOYEE SHIFT SCHEDULES API ─────────────────────────────────────────
+
+// GET /api/overtime/real-limits — Ambil daftar limit jam lembur real (30 / 56 / null) per karyawan
+app.get('/api/overtime/real-limits', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const r = await pool.query(
+      `SELECT id, nip, full_name, operational_group, overtime_real_limit_hours
+       FROM hrm_profiles
+       WHERE is_active = true
+         AND UPPER(REPLACE(REPLACE(COALESCE(nip, ''), ' ', ''), '.', '')) LIKE 'FR%'
+       ORDER BY nip ASC`
+    );
+    const map = {};
+    for (const row of r.rows) {
+      map[row.id] = row.overtime_real_limit_hours !== null ? Number(row.overtime_real_limit_hours) : null;
+    }
+    res.json({ success: true, data: r.rows, map });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/overtime/real-limits — Superadmin menetapkan limit 30 jam / 56 jam / Tanpa Limit (khusus Shipment; Rumah Tangga & Tetap selalu NULL)
+app.put('/api/overtime/real-limits', async (req, res) => {
+  try {
+    const { updates } = req.body || {};
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return res.status(400).json({ success: false, error: 'Payload updates (array of { userId, limitHours }) wajib diisi' });
+    }
+    const client = await pool.connect();
+    let updatedCount = 0;
+    try {
+      await client.query('BEGIN');
+      for (const item of updates) {
+        if (!item?.userId || !UUID_REGEX.test(String(item.userId))) continue;
+        const lim = item.limitHours === 30 || item.limitHours === '30'
+          ? 30
+          : item.limitHours === 56 || item.limitHours === '56'
+            ? 56
+            : null;
+        await client.query(
+          `UPDATE hrm_profiles
+           SET overtime_real_limit_hours = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [lim, item.userId]
+        );
+        updatedCount++;
+      }
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ success: true, updatedCount });
+  } catch (err) {
+    console.error('[PUT /api/overtime/real-limits Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // POST /api/employee-schedules/rollover-month - Sambung ulang jadwal shift lintas bulan secara matematis (tanpa menimpa Cuti/Pengganti)
 app.post('/api/employee-schedules/rollover-month', async (req, res) => {
@@ -17345,13 +18260,124 @@ Tembusan: Korlap, K3 & Admin HRD.`;
 // Menutup presensi pulang secara otomatis di jam akhir shift bagi karyawan yang:
 // a) Sudah lewat jam shift >= 2 jam (diffMins >= 120), ATAU
 // b) Terdeteksi di luar area kerja (is_out_of_bounds) setelah jam shift usai, ATAU
+// ⚡ AUTO-LEMBUR KHUSUS PACKING PLANT (FR07077, FR07080) & MATCHING PAOTERE (FR07078, FR07079)
+// Hari biasa TIDAK ada lembur otomatis (hanya 2 shift: Shift I 08:00-16:00 & Shift II 16:00-24:00, tanpa Shift III).
+// Auto-lembur HANYA berlaku jika masuk bertepatan dengan Tanggal Merah / Hari Raya Nasional (hrm_national_holidays) -> otomatis hitung lembur 2.0x tanpa pengajuan SPKL.
+async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInStr, clockOutStr) {
+  if (!userId || !attDateStr || !clockOutStr) return;
+
+  const profRes = await pool.query(`
+    SELECT p.id, p.nip, p.full_name, p.base_salary, d.name AS division_name
+    FROM hrm_profiles p
+    LEFT JOIN hrm_divisions d ON d.id = p.division_id
+    WHERE p.id = $1 LIMIT 1
+  `, [userId]);
+  const emp = profRes.rows[0];
+  if (!emp) return;
+
+  const nipUp = String(emp.nip || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const divLow = String(emp.division_name || '').toLowerCase();
+  const isPackingPlant = divLow.includes('pack') || nipUp === 'FR07077' || nipUp === 'FR07080';
+  const isPaotere = divLow.includes('paotere') || nipUp === 'FR07078' || nipUp === 'FR07079';
+  if (!isPackingPlant && !isPaotere) return;
+
+  // Pastikan bukan 3 karyawan tetap non-lembur
+  if (nipUp === 'FRP07065' || nipUp === 'FR07066' || nipUp === 'FRP07046') return;
+
+  // Cek apakah tanggal presensi adalah Tanggal Merah / Hari Raya Nasional — jika BUKAN, tidak ada lembur otomatis
+  const holRes = await pool.query(
+    `SELECT holiday_name FROM hrm_national_holidays WHERE holiday_date = $1::date LIMIT 1`,
+    [attDateStr]
+  ).catch(() => ({ rows: [] }));
+  if (holRes.rows.length === 0) return;
+
+  const holidayName = String(holRes.rows[0].holiday_name || 'Hari Libur Nasional');
+
+  const parseHM = (str, fallback) => {
+    const clean = String(str || fallback || '08:00').slice(0, 5);
+    const [h, m] = clean.split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return 480;
+    if (h === 23 && m >= 58) return 1440;
+    return h * 60 + m;
+  };
+
+  const baseSalary = Number(emp.base_salary) > 0 ? Number(emp.base_salary) : 4045050;
+  const officialRate = Math.round(baseSalary / 173);
+
+  const inMins = parseHM(clockInStr, '08:00');
+  const outMins = parseHM(clockOutStr, '16:00');
+
+  let diffMins = outMins - inMins;
+  if (diffMins < 0) diffMins += 1440;
+  const realHours = Math.min(16, Math.round((diffMins / 60) * 10) / 10);
+  if (realHours < 0.5) return;
+
+  const breakDed = realHours > 1 ? 1 : 0;
+  const payHours = Math.max(0, realHours - breakDed) * 2.0;
+  const comp = Math.round(payHours * officialRate);
+  const rateMultiplier = 2.0;
+  const otStart = String(clockInStr || '08:00').slice(0, 5);
+  const otEnd = outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5);
+  const sourceTag = 'auto_national_holiday';
+  const taskDesc = `[TANGGAL MERAH] Lembur Otomatis Hari Libur Nasional (${holidayName})`;
+  const approverName = 'Sistem Otomatis (Tanggal Merah Nasional)';
+
+  // Anti-Duplicate Guard: cek jika sudah ada SPKL approved di tanggal yang sama
+  const existingRes = await pool.query(
+    `SELECT id, source FROM hrm_overtime_records
+     WHERE user_id = $1 AND date = $2::date AND status = 'approved'
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId, attDateStr]
+  );
+
+  if (existingRes.rows.length > 0) {
+    const ex = existingRes.rows[0];
+    if (ex.source === sourceTag) {
+      await pool.query(
+        `UPDATE hrm_overtime_records SET
+           start_time = $1::time,
+           end_time = $2::time,
+           scheduled_end_time = $2::time,
+           duration_hours = $3,
+           approved_hours = $3,
+           rate_applied = $4,
+           compensation_amount = $5,
+           rate_multiplier = $6,
+           task_description = $7,
+           updated_at = NOW()
+         WHERE id = $8`,
+        [otStart, otEnd, realHours, officialRate, comp, rateMultiplier, taskDesc, ex.id]
+      );
+    }
+    return;
+  }
+
+  await pool.query(
+    `INSERT INTO hrm_overtime_records (
+       user_id, date, start_time, end_time, scheduled_end_time,
+       duration_hours, approved_hours, task_description,
+       rate_applied, compensation_amount, status,
+       overtime_phase, approved_by_name, approval_notes, rate_multiplier, source
+     ) VALUES ($1, $2::date, $3::time, $4::time, $4::time, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
+    [
+      userId, attDateStr, otStart, otEnd,
+      realHours, taskDesc,
+      officialRate, comp,
+      approverName,
+      `Auto-lembur Tanggal Merah: ${holidayName}`,
+      rateMultiplier, sourceTag,
+    ]
+  );
+  console.log(`[Auto-OT] ${emp.full_name} (${emp.nip}) ${attDateStr} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
+}
+
 // c) Presensi hari kemarin yang belum ditutup (isPastDate)
 async function runAutoCloseCompliantAttendance() {
   try {
     const candidates = await pool.query(`
       SELECT a.id, a.user_id, a.attendance_date, a.clock_in, a.notes, a.shift_id as att_shift_id, a.shift_name as att_shift_name,
-             COALESCE(ash.end_time::text, es.end_time::text, p.custom_end_time::text, s.end_time::text, '16:30') as shift_end_time,
-             COALESCE(ash.start_time::text, es.start_time::text, p.custom_start_time::text, s.start_time::text, '07:30') as shift_start_time,
+             COALESCE(CASE WHEN es.is_off = false THEN es.end_time::text ELSE NULL END, ash.end_time::text, p.custom_end_time::text, s.end_time::text, '16:30') as shift_end_time,
+             COALESCE(CASE WHEN es.is_off = false THEN es.start_time::text ELSE NULL END, ash.start_time::text, p.custom_start_time::text, s.start_time::text, '07:30') as shift_start_time,
              COALESCE(ash.is_cross_day, es.is_night_shift, s.is_cross_day, false) as is_cross_day,
              p.full_name, p.nip, p.phone, p.is_out_of_bounds,
              (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date as today_wita
@@ -17368,17 +18394,17 @@ async function runAutoCloseCompliantAttendance() {
 
     if (candidates.rows.length === 0) return;
 
-    // ⚡ CONTINUOUS DUTY PROTECTION: Ambil semua SPKL Lembur 'approved' & sesi selesai (Split-Shift) milik kandidat pada tanggal presensi & H+1
+    // ⚡ CONTINUOUS DUTY PROTECTION: Ambil semua SPKL Lembur ('pending' maupun 'approved') & sesi selesai (Split-Shift) milik kandidat pada tanggal presensi & H+1
     const candidateUserIds = Array.from(new Set(candidates.rows.map((r) => r.user_id)));
     const approvedOvertimesByUser = new Map();
     const completedSessionsByUser = new Map();
     try {
       const [otRowsRes, completedRes] = await Promise.all([
         pool.query(
-          `SELECT user_id, date::text as ot_date, start_time::text as start_time, end_time::text as end_time, duration_hours, task_description
+          `SELECT user_id, date::text as ot_date, start_time::text as start_time, end_time::text as end_time, duration_hours, task_description, status
            FROM hrm_overtime_records
            WHERE user_id = ANY($1::uuid[])
-             AND status = 'approved'
+             AND status IN ('pending', 'approved')
              AND date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date - INTERVAL '3 days'
              AND date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Makassar')::date + INTERVAL '1 day'
            ORDER BY date ASC, start_time ASC`,
@@ -17483,7 +18509,14 @@ async function runAutoCloseCompliantAttendance() {
 
       for (const otRow of userOts) {
         const otDateStr = String(otRow.ot_date || '').substring(0, 10);
-        if (!otRow.start_time || !otRow.end_time) continue;
+        if (!otRow.start_time || !otRow.end_time) {
+          if (otDateStr === attDateStr || (isCrossDay && otDateStr === nextDateStr)) {
+            const extraMs = Math.max(1, Number(otRow.duration_hours || 2)) * 3600000;
+            effectiveEndUtcMs = Math.max(effectiveEndUtcMs, shiftEndUtcMs + extraMs);
+            hasActiveContinuousOvertime = true;
+          }
+          continue;
+        }
         const otS = String(otRow.start_time).substring(0, 5);
         const otE = String(otRow.end_time).substring(0, 5);
         const [oSH, oSM] = otS.split(':').map(Number);
@@ -17611,6 +18644,14 @@ async function runAutoCloseCompliantAttendance() {
         `, [clockOutTime, workDur, updatedNotes, row.id]);
 
         console.log(`[Auto-Close Option 2] Sukses menutup presensi ${row.full_name} (${row.nip}) jam ${clockOutTime}${hasActiveContinuousOvertime ? ' (termasuk SPKL Lembur)' : ''}`);
+
+        // ⚡ AUTO-LEMBUR KHUSUS DIVISI PACKING PLANT & MATCHING PAOTERE (Tanggal Merah Nasional + Paotere 16:00-24:00)
+        await syncPackingPlantPaotereAutoOvertime(
+          row.user_id,
+          attDateStr,
+          String(row.clock_in || shiftStartStr).slice(0, 5),
+          String(effectiveEndStr || clockOutTime).slice(0, 5)
+        ).catch((aoErr) => console.warn('[Auto-OT PackingPlant/Paotere AutoClose Warn]:', aoErr.message));
 
         // Kirim WhatsApp pemberitahuan santun
         if (row.phone) {
@@ -17940,40 +18981,157 @@ app.get('/api/whatsapp/gateway-status', async (req, res) => {
   }
 });
 
-// GET /api/whatsapp/employees-80 - Ambil 80 personil sah operasional & wisma
+// Helper klasifikasi periode shift harian (PAGI / SIANG / MALAM / OFF / UNSCHEDULED)
+function classifyEmployeeShiftPeriod({ isOff, shiftCode, shiftName, startTime }) {
+  const codeUpper = String(shiftCode || '').trim().toUpperCase();
+  const nameUpper = String(shiftName || '').trim().toUpperCase();
+
+  if (
+    isOff === true ||
+    ['OFF', 'L', 'LIBUR', 'CT', 'CUTI', 'SK', 'SAKIT', 'IZ', 'IZIN', 'A', 'ALPA'].includes(codeUpper) ||
+    nameUpper === 'OFF' ||
+    nameUpper.includes('LIBUR') ||
+    nameUpper.includes('CUTI')
+  ) {
+    return 'OFF';
+  }
+
+  // Shift III / Malam
+  if (
+    ['M', 'SHF-III', 'SHF3', 'SHIFT3', 'S3', 'MLM', 'MALAM', 'N', 'NIGHT'].includes(codeUpper) ||
+    nameUpper.includes('SHIFT III') ||
+    nameUpper.includes('SHIFT 3') ||
+    nameUpper.includes('MALAM') ||
+    nameUpper.includes('NIGHT')
+  ) {
+    return 'MALAM';
+  }
+
+  // Shift II / Siang / Sore
+  if (
+    ['S', 'SHF-II', 'SHF2', 'SHIFT2', 'S2', 'SNG', 'SIANG', 'SORE'].includes(codeUpper) ||
+    nameUpper.includes('SHIFT II') ||
+    nameUpper.includes('SHIFT 2') ||
+    nameUpper.includes('SIANG') ||
+    nameUpper.includes('SORE') ||
+    nameUpper.includes('AFTERNOON')
+  ) {
+    return 'SIANG';
+  }
+
+  // Shift I / Pagi / Day Shift / Reguler / 7-7
+  if (
+    ['P', 'SHF-I', 'SHF1', 'SHIFT1', 'S1', 'DAY', 'PG', 'PAGI', 'REG', 'D', '7-7', 'SHF-77'].includes(codeUpper) ||
+    nameUpper.includes('SHIFT I ') ||
+    nameUpper.includes('SHIFT I(') ||
+    nameUpper === 'SHIFT I' ||
+    nameUpper.includes('SHIFT 1') ||
+    nameUpper.includes('PAGI') ||
+    nameUpper.includes('DAY SHIFT') ||
+    nameUpper.includes('REGULER') ||
+    nameUpper.includes('MORNING') ||
+    nameUpper.includes('7-7') ||
+    nameUpper.includes('NORMAL')
+  ) {
+    return 'PAGI';
+  }
+
+  // Fallback berdasarkan jam mulai (start_time)
+  if (startTime) {
+    const match = String(startTime).match(/^(\d{1,2}):(\d{2})/);
+    if (match) {
+      const hour = parseInt(match[1], 10);
+      if (hour >= 19 || hour < 4) return 'MALAM';
+      if (hour >= 12 && hour < 19) return 'SIANG';
+      if (hour >= 4 && hour < 12) return 'PAGI';
+    }
+  }
+
+  return 'UNSCHEDULED';
+}
+
+// GET /api/whatsapp/employees-80 - Ambil 80 personil sah operasional & wisma beserta jadwal shift harian
 app.get('/api/whatsapp/employees-80', async (req, res) => {
   try {
+    // Opsional ?date=YYYY-MM-DD (default tanggal hari ini WITA / Asia/Makassar)
+    const rawDate = String(req.query.date || '').trim();
+    const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate);
+    const nowWita = new Date(Date.now() + 8 * 3600000);
+    const scheduleDate = isValidDate
+      ? rawDate
+      : nowWita.toISOString().slice(0, 10);
+
     const query = `
       SELECT 
-        id,
-        nip,
-        full_name as "fullName",
-        phone,
-        division_id as "divisionId",
-        division_name as "divisionName",
-        role_name as "roleName",
-        job_title as "jobTitle",
-        job_title as "jobPosition",
-        operational_group as "operationalGroup",
+        p.id,
+        p.nip,
+        p.full_name as "fullName",
+        p.phone,
+        p.division_id as "divisionId",
+        COALESCE(d.name, p.division_name, 'Operasional Lapangan') as "divisionName",
+        p.role_name as "roleName",
+        p.job_title as "jobTitle",
+        p.job_title as "jobPosition",
+        p.operational_group as "operationalGroup",
         CASE 
-          WHEN operational_group = 'SHIPMENT' OR (nip >= 'FR07034' AND nip <= 'FR07080') THEN 'SHIPMENT'
-          WHEN operational_group = 'RUMAH TANGGA' OR (nip >= 'FR07001' AND nip <= 'FR07033') THEN 'RUMAH TANGGA'
+          WHEN p.operational_group = 'SHIPMENT' OR (p.nip >= 'FR07034' AND p.nip <= 'FR07080') THEN 'SHIPMENT'
+          WHEN p.operational_group = 'RUMAH TANGGA' OR (p.nip >= 'FR07001' AND p.nip <= 'FR07033') THEN 'RUMAH TANGGA'
           ELSE 'OPERASIONAL'
         END as "groupName",
         CASE 
-          WHEN phone IS NOT NULL AND TRIM(phone) != '' AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 9 
+          WHEN p.phone IS NOT NULL AND TRIM(p.phone) != '' AND LENGTH(REGEXP_REPLACE(p.phone, '[^0-9]', '', 'g')) >= 9 
           THEN true ELSE false 
-        END as "hasPhone"
-      FROM hrm_profiles
-      WHERE (nip >= 'FR07001' AND nip <= 'FR07080')
-         OR operational_group IN ('SHIPMENT', 'RUMAH TANGGA')
+        END as "hasPhone",
+        COALESCE(today_sched.today_shift_code, s.code) as "shiftCode",
+        COALESCE(today_sched.today_shift_name, s.name) as "shiftName",
+        COALESCE(today_sched.today_shift_start_time, s.start_time::text) as "shiftStartTime",
+        COALESCE(today_sched.today_shift_end_time, s.end_time::text) as "shiftEndTime",
+        COALESCE(today_sched.today_is_off, false) as "isOff",
+        CASE
+          WHEN today_sched.today_has_row = true THEN 'roster'
+          WHEN s.id IS NOT NULL THEN 'default_shift'
+          ELSE 'unscheduled'
+        END as "scheduleSource"
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON p.division_id = d.id
+      LEFT JOIN hrm_shifts s ON p.shift_id = s.id
+      LEFT JOIN LATERAL (
+        SELECT true as today_has_row,
+               es.shift_code as today_shift_code,
+               es.shift_name as today_shift_name,
+               es.start_time::text as today_shift_start_time,
+               es.end_time::text as today_shift_end_time,
+               es.is_off as today_is_off
+        FROM hrm_employee_schedules es
+        WHERE es.user_id = p.id AND es.schedule_date = $1::date
+        LIMIT 1
+      ) today_sched ON true
+      WHERE (p.nip >= 'FR07001' AND p.nip <= 'FR07080')
+         OR p.operational_group IN ('SHIPMENT', 'RUMAH TANGGA')
       ORDER BY 
-        CASE WHEN nip LIKE 'FR%' THEN 0 ELSE 1 END,
-        NULLIF(REGEXP_REPLACE(nip, '[^0-9]', '', 'g'), '')::INT ASC NULLS LAST,
-        nip ASC
+        CASE WHEN p.nip LIKE 'FR%' THEN 0 ELSE 1 END,
+        NULLIF(REGEXP_REPLACE(p.nip, '[^0-9]', '', 'g'), '')::INT ASC NULLS LAST,
+        p.nip ASC
     `;
-    const result = await pool.query(query);
-    const rows = result.rows;
+    const result = await pool.query(query, [scheduleDate]);
+    const rows = result.rows.map((r) => {
+      const startShort = r.shiftStartTime ? String(r.shiftStartTime).slice(0, 5) : null;
+      const endShort = r.shiftEndTime ? String(r.shiftEndTime).slice(0, 5) : null;
+      const shiftPeriod = classifyEmployeeShiftPeriod({
+        isOff: r.isOff,
+        shiftCode: r.shiftCode,
+        shiftName: r.shiftName,
+        startTime: startShort,
+      });
+      const shiftHours = startShort && endShort ? `${startShort} - ${endShort} WITA` : null;
+      return {
+        ...r,
+        shiftStartTime: startShort,
+        shiftEndTime: endShort,
+        shiftHours,
+        shiftPeriod,
+      };
+    });
 
     const totalCount = rows.length;
     const shipmentCount = rows.filter(r => r.groupName === 'SHIPMENT').length;
@@ -17981,14 +19139,29 @@ app.get('/api/whatsapp/employees-80', async (req, res) => {
     const withPhoneCount = rows.filter(r => r.hasPhone).length;
     const withoutPhoneCount = totalCount - withPhoneCount;
 
+    const pagiRows = rows.filter(r => r.shiftPeriod === 'PAGI');
+    const siangRows = rows.filter(r => r.shiftPeriod === 'SIANG');
+    const malamRows = rows.filter(r => r.shiftPeriod === 'MALAM');
+    const offRows = rows.filter(r => r.shiftPeriod === 'OFF');
+    const unscheduledRows = rows.filter(r => r.shiftPeriod === 'UNSCHEDULED');
+
     res.json({
       success: true,
+      scheduleDate,
       summary: {
         totalCount,
         shipmentCount,
         rumahTanggaCount,
         withPhoneCount,
         withoutPhoneCount,
+        pagiCount: pagiRows.length,
+        pagiWithPhoneCount: pagiRows.filter(r => r.hasPhone).length,
+        siangCount: siangRows.length,
+        siangWithPhoneCount: siangRows.filter(r => r.hasPhone).length,
+        malamCount: malamRows.length,
+        malamWithPhoneCount: malamRows.filter(r => r.hasPhone).length,
+        offCount: offRows.length,
+        unscheduledCount: unscheduledRows.length,
       },
       employees: rows,
     });
@@ -18071,6 +19244,17 @@ app.post('/api/whatsapp/broadcast-80', async (req, res) => {
     }
 
     // Personalisasi template pesan dinamis
+    const shiftPeriodLabel =
+      r.shiftPeriod === 'PAGI'
+        ? 'Pagi (Shift I)'
+        : r.shiftPeriod === 'SIANG'
+        ? 'Siang (Shift II)'
+        : r.shiftPeriod === 'MALAM'
+        ? 'Malam (Shift III)'
+        : r.shiftPeriod === 'OFF'
+        ? 'OFF / Libur'
+        : 'Reguler';
+
     let personalized = messageTemplate
       .replace(/{nama}/gi, r.name || r.fullName || 'Rekan Karyawan')
       .replace(/{name}/gi, r.name || r.fullName || 'Rekan Karyawan')
@@ -18079,6 +19263,9 @@ app.post('/api/whatsapp/broadcast-80', async (req, res) => {
       .replace(/{division}/gi, r.division || r.divisionName || 'Operasional Lapangan')
       .replace(/{grup}/gi, r.group || r.groupName || 'Operasional PT FRP')
       .replace(/{group}/gi, r.group || r.groupName || 'Operasional PT FRP')
+      .replace(/{shift}/gi, r.shiftName || shiftPeriodLabel)
+      .replace(/{jam_shift}/gi, r.shiftHours || '-')
+      .replace(/{waktu_shift}/gi, shiftPeriodLabel)
       .replace(/{tanggal}/gi, formattedDate)
       .replace(/{date}/gi, formattedDate)
       .replace(/{waktu}/gi, formattedTime)

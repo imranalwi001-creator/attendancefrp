@@ -956,6 +956,10 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         background: #fff;
         padding: 12px;
       }
+      .sig-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; text-align: center; margin-top: 28px; page-break-inside: avoid; }
+      .sig-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; text-align: center; margin-top: 28px; page-break-inside: avoid; }
+      .sig-gap { height: 76px; }
+      .sig-name { font-weight: 800; text-decoration: underline; }
       @page {
         size: A3 landscape;
         margin: 6mm;
@@ -1455,53 +1459,74 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
               </tbody>
             </table>
 
-            {/* Signatures (Group-Adaptive: Rumah Tangga / Shipment / Gabungan) */}
+            {/* Signatures (Group-Adaptive + TTD Direktur Utama PT. FAWWAZ RESKI PERWIRA) */}
             {selectedGroup === 'ALL' ? (
-              <div className="grid grid-cols-3 gap-6 text-center mt-8 text-xs font-sans">
-                <div className="space-y-16">
+              <div className="sig-grid-4 grid grid-cols-2 md:grid-cols-4 gap-6 text-center mt-8 text-xs font-sans">
+                <div className="flex flex-col items-center">
                   <div>
                     <p className="font-bold text-slate-900">Dibayarkan oleh :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. FAWWAZ RESKI PERWIRA</p>
                   </div>
+                  <div className="sig-gap h-20" />
                   <div>
                     <p className="sig-name font-bold underline text-slate-900">TAKDIR</p>
                     <p className="text-[11px] font-bold text-slate-800">Administration</p>
                   </div>
                 </div>
-                <div className="space-y-16">
+                <div className="flex flex-col items-center">
                   <div>
                     <p className="font-bold text-slate-900">Mengetahui :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. Semen Tonasa</p>
                   </div>
+                  <div className="sig-gap h-20" />
                   <div>
                     <p className="sig-name font-bold underline text-slate-900">ABD. RAHMAN</p>
                     <p className="text-[11px] font-bold text-slate-800">Mgr of Shiftment Management 2</p>
                   </div>
                 </div>
-                <div className="space-y-16">
+                <div className="flex flex-col items-center">
                   <div>
                     <p className="font-bold text-slate-900">Mengetahui :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. Semen Tonasa</p>
                   </div>
+                  <div className="sig-gap h-20" />
                   <div>
                     <p className="sig-name font-bold underline text-slate-900">ZAM ZAM</p>
                     <p className="text-[11px] font-bold text-slate-800">Mgr Rumah Tangga</p>
                   </div>
                 </div>
+                <div className="flex flex-col items-center">
+                  <div>
+                    <p className="font-bold text-slate-900">Menyetujui :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. FAWWAZ RESKI PERWIRA</p>
+                  </div>
+                  <div className="sig-gap h-20" />
+                  <div>
+                    <p className="sig-name font-bold underline text-slate-900">Alam AS Simpuang Ago, S.Sos</p>
+                    <p className="text-[11px] font-bold text-slate-800">Direktur Utama</p>
+                  </div>
+                </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-12 text-center mt-8 text-xs font-sans px-8">
-                <div className="space-y-16">
+              <div className="sig-grid-3 grid grid-cols-1 md:grid-cols-3 gap-8 text-center mt-8 text-xs font-sans px-6">
+                <div className="flex flex-col items-center">
                   <div>
                     <p className="font-bold text-slate-900">Dibayarkan oleh :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. FAWWAZ RESKI PERWIRA</p>
                   </div>
+                  <div className="sig-gap h-20" />
                   <div>
                     <p className="sig-name font-bold underline text-slate-900">TAKDIR</p>
                     <p className="text-[11px] font-bold text-slate-800">Administration</p>
                   </div>
                 </div>
 
-                <div className="space-y-16">
+                <div className="flex flex-col items-center">
                   <div>
                     <p className="font-bold text-slate-900">Mengetahui :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. Semen Tonasa</p>
                   </div>
+                  <div className="sig-gap h-20" />
                   <div>
                     <p className="sig-name font-bold underline text-slate-900">
                       {selectedGroup === 'RUMAH TANGGA' ? 'ZAM ZAM' : 'ABD. RAHMAN'}
@@ -1509,6 +1534,18 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
                     <p className="text-[11px] font-bold text-slate-800">
                       {selectedGroup === 'RUMAH TANGGA' ? 'Mgr Rumah Tangga' : 'Mgr of Shiftment Management 2'}
                     </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center">
+                  <div>
+                    <p className="font-bold text-slate-900">Menyetujui :</p>
+                    <p className="text-[11px] font-semibold text-slate-700">PT. FAWWAZ RESKI PERWIRA</p>
+                  </div>
+                  <div className="sig-gap h-20" />
+                  <div>
+                    <p className="sig-name font-bold underline text-slate-900">Alam AS Simpuang Ago, S.Sos</p>
+                    <p className="text-[11px] font-bold text-slate-800">Direktur Utama</p>
                   </div>
                 </div>
               </div>

@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { UserProfile, AttendanceRecord, OvertimeRecord, LeaveRequest, EmployeeCategoryGroup, getEmployeeCategoryGroup, isLeadershipSpecialFieldOfficer } from '@/types/hrm';
+import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { hrmService } from '@/services/hrmService';
 import { api } from '@/services/apiClient';
+import { toast } from 'sonner';
 import {
   STANDARD_BASE_SALARY,
   KARYAWAN_TETAP_DAILY_RATE,
@@ -12,7 +14,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Printer, Download, FileSpreadsheet, X, Users, Calendar, Info, RotateCw, Search, Layers, Clock, Wallet, ShieldCheck } from 'lucide-react';
+import { Printer, Download, FileSpreadsheet, X, Users, Calendar, Info, RotateCw, Search, Layers, Clock, Wallet, ShieldCheck, SlidersHorizontal, Check } from 'lucide-react';
 import defaultLogo from '@/assets/logo.png';
 import * as XLSX from 'xlsx';
 
@@ -43,11 +45,28 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   embedded = false,
   onMonthChange,
 }) => {
+  const { user: authUser, role: authRole, originalSuperadmin } = useHrmAuth();
+  const normalizedAuthRole = String(
+    authRole || authUser?.roleName || authUser?.role || (authUser as any)?.role_name || ''
+  ).toLowerCase();
+  const canConfigureOvertimeLimits = Boolean(
+    originalSuperadmin ||
+    ['superadmin', 'super_admin', 'admin', 'hr', 'pimpinan', 'direktur'].some((r) => normalizedAuthRole.includes(r))
+  );
+
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
   const [selectedGroup, setSelectedGroup] = useState<TimeSheetGroupOption>(initialGroup);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [rowFilter, setRowFilter] = useState<'ALL' | 'OT_ONLY' | 'ABSENCE_ONLY'>('ALL');
   const printAreaRef = useRef<HTMLDivElement>(null);
+
+  // State Pengaturan Limit Lembur Real (30 Jam / 56 Jam) Khusus Shipment (Persisted in PostgreSQL)
+  const [overtimeLimitsMap, setOvertimeLimitsMap] = useState<Record<string, 30 | 56 | null>>({});
+  const [limitModalOpen, setLimitModalOpen] = useState<boolean>(false);
+  const [draftLimitsMap, setDraftLimitsMap] = useState<Record<string, 30 | 56 | null>>({});
+  const [limitSearch, setLimitSearch] = useState<string>('');
+  const [limitFilterTab, setLimitFilterTab] = useState<'all' | '30' | '56' | 'none' | 'over30'>('all');
+  const [isSavingLimits, setIsSavingLimits] = useState<boolean>(false);
 
   React.useEffect(() => {
     if (open) {
@@ -83,14 +102,18 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     setIsFetchingData(true);
     const ts = Date.now();
     try {
-      const [uJson, aJson, oJson, lJson, sJson, spJson] = await Promise.all([
+      const [uJson, aJson, oJson, lJson, sJson, spJson, limJson] = await Promise.all([
         api.get<{ success: boolean; data: any[] }>(`/users?_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/attendances?month=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/overtime?month=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/leaves?_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/employee-schedules?month=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/payroll/profiles?_t=${ts}`).catch(() => null),
+        api.get<{ success: boolean; map: Record<string, 30 | 56 | null> }>(`/overtime/real-limits?_t=${ts}`).catch(() => null),
       ]);
+      if (limJson?.success && limJson.map) {
+        setOvertimeLimitsMap(limJson.map);
+      }
       if (uJson?.success && Array.isArray(uJson.data) && uJson.data.length > 0) {
         const mappedUsers: UserProfile[] = uJson.data
           .filter((u: any) => u.is_active !== false && u.isActive !== false && (u.role_name || u.roleName) !== 'superadmin')
@@ -652,9 +675,26 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
 
       // Total Upah Lembur Bayar sinkron 100% dengan /admin/payroll: Math.round(paidHours * empHourlyRate)
       // Aturan Baku 11: 3 Karyawan Tetap (Aslam, Samsi, Takdir) Non-Lembur (Rp 0)
+      // Aturan Limit Lembur Final Time Sheet:
+      // - Rumah Tangga: TIDAK diberlakukan limit (selalu null)
+      // - Karyawan Tetap: Non-Lembur (0)
+      // - Shipment: Superadmin dapat menetapkan Limit 30 Jam atau Limit 56 Jam pada kolom JUMLAH LEMBUR REAL (Jam).
+      //   Jika realHours > limit, maka JUMLAH LEMBUR REAL (Jam) = limit dan JUMLAH LEMBUR YG DIBAYAR (Jam) = limit × 2.
+      const empGroupCat = getEmployeeCategoryGroup(emp);
       const empHourlyRate = isSpecialPermanent ? 0 : getEmpHourlyRate(emp);
-      const finalRealHours = isSpecialPermanent ? 0 : realHours;
-      const finalPaidHours = isSpecialPermanent ? 0 : paidHours;
+      const rawLimitVal = empGroupCat === 'SHIPMENT'
+        ? (overtimeLimitsMap[emp.id] !== undefined
+            ? overtimeLimitsMap[emp.id]
+            : ((emp as any).overtime_real_limit_hours === 30 || (emp as any).overtime_real_limit_hours === 56
+                ? (emp as any).overtime_real_limit_hours
+                : null))
+        : null;
+      const overtimeLimit: 30 | 56 | null = rawLimitVal === 30 || rawLimitVal === 56 ? rawLimitVal : null;
+      const rawRealHours = isSpecialPermanent ? 0 : realHours;
+      const rawPaidHours = isSpecialPermanent ? 0 : paidHours;
+      const isLimitCapped = Boolean(!isSpecialPermanent && empGroupCat === 'SHIPMENT' && overtimeLimit && rawRealHours > overtimeLimit);
+      const finalRealHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit : rawRealHours);
+      const finalPaidHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit * 2 : rawPaidHours);
       const totalPay = isSpecialPermanent ? 0 : Math.round(finalPaidHours * empHourlyRate);
 
       // Gaji Pokok, Potongan (BPJS TK 3% + BPJS Kes 1% + Alpa, PPh 21 = Rp 0), & Gaji Bersih (THP)
@@ -693,10 +733,11 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
 
       return {
         no: idx + 1,
+        userId: emp.id,
         nama: (emp.fullName || '').toUpperCase(),
         noId: nipDisplay,
         polaShift: shiftPattern,
-        group: getEmployeeCategoryGroup(emp),
+        group: empGroupCat,
         isNonOvertime: isSpecialPermanent,
         isMakassarUnregistered,
         dailyCells,
@@ -706,6 +747,10 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         countS,
         countI,
         countCT,
+        rawRealHours,
+        rawPaidHours,
+        overtimeLimit,
+        isLimitCapped,
         realHours: finalRealHours,
         paidHours: finalPaidHours,
         tarifLembur: empHourlyRate,
@@ -719,7 +764,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         gajiBersih,
       };
     });
-  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, activeSalaryProfiles, getLiveSalaryProfile, selectedMonth, daysMeta]);
+  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, activeSalaryProfiles, getLiveSalaryProfile, selectedMonth, daysMeta, overtimeLimitsMap]);
 
   // Rows filtered by selectedGroup with sequential numbering 1..N
   const timeSheetRows = useMemo(() => {
@@ -1155,6 +1200,95 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     XLSX.writeFile(wb, `Rekap_TimeSheet_3Kelompok_FRP_${selectedMonth}.xlsx`);
   };
 
+  // Helper & State untuk Modal Pengaturan Limit Lembur Real (30 Jam / 56 Jam) Khusus Shipment
+  const shipmentTimeSheetRows = useMemo(
+    () => allTimeSheetRows.filter((r) => r.group === 'SHIPMENT'),
+    [allTimeSheetRows]
+  );
+
+  const activeLimitSummary = useMemo(() => {
+    let count30 = 0;
+    let count56 = 0;
+    let cappedCount = 0;
+    shipmentTimeSheetRows.forEach((r) => {
+      if (r.overtimeLimit === 30) count30++;
+      if (r.overtimeLimit === 56) count56++;
+      if (r.isLimitCapped) cappedCount++;
+    });
+    return { count30, count56, totalConfigured: count30 + count56, cappedCount };
+  }, [shipmentTimeSheetRows]);
+
+  const handleOpenLimitModal = () => {
+    const initialDraft: Record<string, 30 | 56 | null> = {};
+    shipmentTimeSheetRows.forEach((r) => {
+      initialDraft[r.userId] = r.overtimeLimit ?? null;
+    });
+    setDraftLimitsMap(initialDraft);
+    setLimitSearch('');
+    setLimitFilterTab('all');
+    setLimitModalOpen(true);
+  };
+
+  const handleSaveOvertimeLimits = async () => {
+    setIsSavingLimits(true);
+    try {
+      const updates = shipmentTimeSheetRows.map((r) => ({
+        userId: r.userId,
+        limitHours: draftLimitsMap[r.userId] ?? null,
+      }));
+      const res = await api.put<{ success: boolean; updatedCount?: number; message?: string }>(
+        '/overtime/real-limits',
+        { updates }
+      );
+      if (!res?.success) {
+        throw new Error(res?.message || 'Gagal menyimpan pengaturan limit lembur');
+      }
+      setOvertimeLimitsMap((prev) => ({ ...prev, ...draftLimitsMap }));
+      setLimitModalOpen(false);
+      toast.success('Limit lembur real (30j / 56j) Shipment berhasil disimpan & langsung disinkronkan!');
+      window.dispatchEvent(new CustomEvent('hrm_overtime_updated'));
+      fetchLatestTimeSheetData(selectedMonth);
+    } catch (err: any) {
+      toast.error(err?.message || 'Gagal menyimpan pengaturan limit lembur ke server.');
+    } finally {
+      setIsSavingLimits(false);
+    }
+  };
+
+  const draftLimitImpact = useMemo(() => {
+    let rawTotalPay = 0;
+    let limitedTotalPay = 0;
+    let c30 = 0;
+    let c56 = 0;
+    let cNone = 0;
+    shipmentTimeSheetRows.forEach((r) => {
+      const lim = draftLimitsMap[r.userId] ?? null;
+      if (lim === 30) c30++;
+      else if (lim === 56) c56++;
+      else cNone++;
+      const rawPay = Math.round(r.rawPaidHours * r.tarifLembur);
+      const capped = Boolean(lim && r.rawRealHours > lim);
+      const effPaid = capped && lim ? lim * 2 : r.rawPaidHours;
+      const effPay = Math.round(effPaid * r.tarifLembur);
+      rawTotalPay += rawPay;
+      limitedTotalPay += effPay;
+    });
+    return { rawTotalPay, limitedTotalPay, savedPay: Math.max(0, rawTotalPay - limitedTotalPay), c30, c56, cNone };
+  }, [shipmentTimeSheetRows, draftLimitsMap]);
+
+  const filteredLimitRows = useMemo(() => {
+    const q = limitSearch.trim().toLowerCase();
+    return shipmentTimeSheetRows.filter((r) => {
+      if (q && !r.nama.toLowerCase().includes(q) && !r.noId.toLowerCase().includes(q)) return false;
+      const lim = draftLimitsMap[r.userId] ?? null;
+      if (limitFilterTab === '30') return lim === 30;
+      if (limitFilterTab === '56') return lim === 56;
+      if (limitFilterTab === 'none') return lim === null;
+      if (limitFilterTab === 'over30') return r.rawRealHours > 30;
+      return true;
+    });
+  }, [shipmentTimeSheetRows, draftLimitsMap, limitSearch, limitFilterTab]);
+
   const innerContent = (
     <div className={embedded ? 'w-full rounded-2xl border border-border bg-card overflow-hidden shadow-xs' : ''}>
         {/* Modal Top Control Bar */}
@@ -1232,6 +1366,26 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
               }}
               className="h-9 px-2.5 text-xs rounded-xl border border-border bg-card font-mono font-bold"
             />
+
+            {/* Superadmin Button: Pengaturan Limit Lembur Real 30j / 56j (Khusus Shipment) */}
+            {canConfigureOvertimeLimits && (selectedGroup === 'SHIPMENT' || selectedGroup === 'ALL') && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleOpenLimitModal}
+                className="h-9 text-xs gap-1.5 rounded-xl font-bold border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20"
+                title="Atur karyawan Shipment yang dikenakan Limit 30 Jam atau Limit 56 Jam pada kolom JUMLAH LEMBUR REAL (otomatis dibayar 2x)"
+              >
+                <SlidersHorizontal size={13} />
+                <span>Limit 30j / 56j</span>
+                {activeLimitSummary.totalConfigured > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white font-mono text-[10px] font-black">
+                    {activeLimitSummary.totalConfigured}
+                  </span>
+                )}
+              </Button>
+            )}
 
             {/* Live Refresh Button */}
             <Button
@@ -1589,11 +1743,31 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                       <td className="border border-black text-center font-mono py-1">{r.countI}</td>
                       <td className="border border-black text-center font-mono font-bold py-1">{r.countCT}</td>
 
-                      {/* Overtime Columns */}
-                      <td className="border border-black text-right font-mono pr-1 py-1">
+                      {/* Overtime Columns (Tanpa Penambahan Kolom — Limit 30j/56j aktif langsung pada Real & Bayar 2x) */}
+                      <td
+                        className={`border border-black text-right font-mono pr-1 py-1 ${
+                          r.isLimitCapped ? 'bg-indigo-50/80 text-indigo-800 font-bold' : ''
+                        }`}
+                        title={
+                          r.isLimitCapped
+                            ? `Limit ${r.overtimeLimit} Jam aktif • Real asli: ${r.rawRealHours.toFixed(1)} jam → dibatasi ${r.realHours.toFixed(1)} jam`
+                            : r.overtimeLimit
+                              ? `Limit terpasang: ${r.overtimeLimit} jam (Real ${r.rawRealHours.toFixed(1)} jam belum melewati batas)`
+                              : ''
+                        }
+                      >
                         {r.isNonOvertime ? '-' : r.realHours > 0 ? r.realHours.toFixed(1) : '0.0'}
                       </td>
-                      <td className="border border-black text-right font-mono font-bold pr-1 py-1">
+                      <td
+                        className={`border border-black text-right font-mono font-bold pr-1 py-1 ${
+                          r.isLimitCapped ? 'bg-indigo-50/50 text-indigo-900' : ''
+                        }`}
+                        title={
+                          r.isLimitCapped
+                            ? `Otomatis 2× Limit Real (${r.overtimeLimit} × 2 = ${r.paidHours.toFixed(1)} jam) • Sebelum limit: ${r.rawPaidHours.toFixed(1)} jam`
+                            : ''
+                        }
+                      >
                         {r.isNonOvertime ? '-' : r.paidHours > 0 ? r.paidHours.toFixed(1) : '0.0'}
                       </td>
                       <td className="border border-black text-right font-mono pr-1 py-1">
@@ -1787,16 +1961,234 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     </div>
   );
 
+  const limitConfigDialog = (
+    <Dialog open={limitModalOpen} onOpenChange={setLimitModalOpen}>
+      <DialogContent className="max-w-4xl w-[94vw] max-h-[90vh] rounded-2xl p-0 overflow-hidden flex flex-col border border-border shadow-2xl">
+        {/* Header */}
+        <div className="p-4 sm:p-5 bg-card border-b border-border flex items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-[10.5px] font-bold">
+                <SlidersHorizontal size={11} /> KONTROL LIMIT LEMBUR SHIPMENT
+              </span>
+              <span className="text-[11px] font-mono text-muted-foreground">{monthLabel}</span>
+            </div>
+            <h3 className="text-base font-black text-foreground mt-1">
+              Pengaturan Limit Lembur Real (30 Jam / 56 Jam)
+            </h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Berlaku khusus <strong className="text-foreground">Kelompok Shipment (47 Org)</strong>. Kelompok <strong className="text-foreground">Rumah Tangga (33 Org)</strong> tidak diberlakukan limit. Jika Real melebihi limit, kolom <em>JUMLAH LEMBUR REAL</em> otomatis dibatasi &amp; <em>JUMLAH LEMBUR YG DIBAYAR</em> otomatis menjadi <strong>2× Limit</strong> (30j → 60j, 56j → 112j).
+            </p>
+          </div>
+          <Button variant="ghost" size="icon" onClick={() => setLimitModalOpen(false)} className="rounded-xl h-8 w-8 shrink-0">
+            <X size={16} />
+          </Button>
+        </div>
+
+        {/* Live Budget Impact Strip */}
+        <div className="px-4 sm:px-5 py-3 bg-muted/30 border-b border-border grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div className="p-2.5 rounded-xl bg-card border border-border">
+            <span className="text-[10.5px] text-muted-foreground font-semibold block">Sebaran Limit Shipment</span>
+            <div className="flex items-center gap-1.5 mt-1 font-mono font-bold text-[11px]">
+              <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700">30j: {draftLimitImpact.c30}</span>
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700">56j: {draftLimitImpact.c56}</span>
+              <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground">Bebas: {draftLimitImpact.cNone}</span>
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-card border border-border">
+            <span className="text-[10.5px] text-muted-foreground font-semibold block">Upah Lembur Sebelum Limit</span>
+            <p className="text-sm font-mono font-black text-foreground mt-0.5">
+              Rp {draftLimitImpact.rawTotalPay.toLocaleString('id-ID')}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-card border border-indigo-300 dark:border-indigo-800">
+            <span className="text-[10.5px] text-indigo-700 dark:text-indigo-300 font-semibold block">Upah Lembur Sesudah Limit</span>
+            <p className="text-sm font-mono font-black text-indigo-700 dark:text-indigo-300 mt-0.5">
+              Rp {draftLimitImpact.limitedTotalPay.toLocaleString('id-ID')}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+            <span className="text-[10.5px] text-emerald-700 dark:text-emerald-300 font-semibold block">Efisiensi / Selisih Anggaran</span>
+            <p className="text-sm font-mono font-black text-emerald-700 dark:text-emerald-300 mt-0.5">
+              - Rp {draftLimitImpact.savedPay.toLocaleString('id-ID')}
+            </p>
+          </div>
+        </div>
+
+        {/* Search, Filter & Bulk Actions */}
+        <div className="px-4 sm:px-5 py-2.5 bg-card border-b border-border flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 flex-1">
+            <div className="relative min-w-[190px] flex-1 max-w-xs">
+              <Search size={13} className="text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Cari nama atau NIP Shipment..."
+                value={limitSearch}
+                onChange={(e) => setLimitSearch(e.target.value)}
+                className="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+            {[
+              { id: 'all' as const, label: `Semua (${shipmentTimeSheetRows.length})` },
+              { id: 'over30' as const, label: 'Real > 30j' },
+              { id: '30' as const, label: `Limit 30j (${draftLimitImpact.c30})` },
+              { id: '56' as const, label: `Limit 56j (${draftLimitImpact.c56})` },
+              { id: 'none' as const, label: `Tanpa Limit (${draftLimitImpact.cNone})` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setLimitFilterTab(tab.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                  limitFilterTab === tab.id
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                const next = { ...draftLimitsMap };
+                filteredLimitRows.forEach((r) => { next[r.userId] = 30; });
+                setDraftLimitsMap(next);
+              }}
+              className="px-2 py-1 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100"
+            >
+              Semua 30j
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = { ...draftLimitsMap };
+                filteredLimitRows.forEach((r) => { next[r.userId] = 56; });
+                setDraftLimitsMap(next);
+              }}
+              className="px-2 py-1 rounded-lg border border-sky-300 bg-sky-50 text-sky-700 font-semibold hover:bg-sky-100"
+            >
+              Semua 56j
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = { ...draftLimitsMap };
+                filteredLimitRows.forEach((r) => { next[r.userId] = null; });
+                setDraftLimitsMap(next);
+              }}
+              className="px-2 py-1 rounded-lg border border-border bg-muted text-muted-foreground font-semibold hover:text-foreground"
+            >
+              Reset
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Shipment Employee List */}
+        <div className="flex-1 overflow-y-auto divide-y divide-border/70">
+          {filteredLimitRows.map((r, idx) => {
+            const currentLim = draftLimitsMap[r.userId] ?? null;
+            const willCap = Boolean(currentLim && r.rawRealHours > currentLim);
+            const effReal = willCap && currentLim ? currentLim : r.rawRealHours;
+            const effPaid = willCap && currentLim ? currentLim * 2 : r.rawPaidHours;
+            return (
+              <div
+                key={r.userId}
+                className={`px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                  willCap ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : 'bg-card'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="text-[11px] font-mono text-muted-foreground w-6 shrink-0">{idx + 1}.</span>
+                  <div className="min-w-0">
+                    <p className="font-bold text-foreground truncate">{r.nama}</p>
+                    <p className="text-[11px] text-muted-foreground font-mono">
+                      {r.noId} • Real Asli: <strong className={r.rawRealHours > 30 ? 'text-amber-600' : 'text-foreground'}>{r.rawRealHours.toFixed(1)}j</strong>
+                      {' '}→ Final: <strong className={willCap ? 'text-indigo-700' : 'text-foreground'}>{effReal.toFixed(1)}j</strong>
+                      {' '}• Bayar: <strong className={willCap ? 'text-indigo-700' : 'text-emerald-700'}>{effPaid.toFixed(1)}j</strong>
+                      {willCap && <span className="ml-1.5 text-[10px] font-sans font-bold text-indigo-600">(Terkena Limit ×2)</span>}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 3-Way Segmented Control */}
+                <div className="inline-flex rounded-xl border border-border bg-muted/60 p-0.5 shrink-0 self-end sm:self-center">
+                  {([
+                    { val: null, label: 'Tanpa Limit' },
+                    { val: 30 as const, label: 'Limit 30 Jam' },
+                    { val: 56 as const, label: 'Limit 56 Jam' },
+                  ] as const).map((opt) => {
+                    const isSelected = currentLim === opt.val;
+                    return (
+                      <button
+                        key={String(opt.val)}
+                        type="button"
+                        onClick={() => setDraftLimitsMap((prev) => ({ ...prev, [r.userId]: opt.val }))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                          isSelected
+                            ? opt.val === 30
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : opt.val === 56
+                                ? 'bg-sky-600 text-white shadow-xs'
+                                : 'bg-card text-foreground shadow-xs border border-border'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 bg-card border-t border-border flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            Perubahan tersimpan permanen di PostgreSQL dan langsung memperbarui Time Sheet, PDF &amp; Excel tanpa menambah kolom.
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setLimitModalOpen(false)} className="rounded-xl h-9 text-xs">
+              Batal
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSaveOvertimeLimits}
+              disabled={isSavingLimits}
+              className="rounded-xl h-9 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+            >
+              <Check size={14} />
+              {isSavingLimits ? 'Menyimpan...' : 'Simpan Pengaturan Limit'}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
   if (embedded) {
-    return open ? innerContent : null;
+    return open ? (
+      <>
+        {innerContent}
+        {limitConfigDialog}
+      </>
+    ) : null;
   }
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-[96vw] w-[1400px] max-h-[94vh] rounded-2xl p-0 overflow-y-auto border border-border shadow-2xl">
-        {innerContent}
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={onClose}>
+        <DialogContent className="max-w-[96vw] w-[1400px] max-h-[94vh] rounded-2xl p-0 overflow-y-auto border border-border shadow-2xl">
+          {innerContent}
+        </DialogContent>
+      </Dialog>
+      {limitConfigDialog}
+    </>
   );
 };
 

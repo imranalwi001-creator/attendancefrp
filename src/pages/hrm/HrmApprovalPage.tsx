@@ -40,6 +40,7 @@ import {
   Ship,
   Home,
   Star,
+  Pencil,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -52,6 +53,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { DatePicker } from '@/components/ui/date-picker';
 import { HrmDirectShiftSwapModal } from '@/components/hrm/HrmDirectShiftSwapModal';
+import { HrmEditCutiModal } from '@/components/hrm/superadmin/HrmEditCutiModal';
+import { HrmEditLemburModal } from '@/components/hrm/superadmin/HrmEditLemburModal';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
@@ -198,9 +201,27 @@ export const HrmApprovalPage: React.FC = () => {
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [leaveForDetail, setLeaveForDetail] = useState<LeaveRequest | null>(null);
 
+  // Superadmin Edit Leave & Overtime Modal State
+  const [editingLeaveItem, setEditingLeaveItem] = useState<LeaveRequest | null>(null);
+  const [editingOvertimeItem, setEditingOvertimeItem] = useState<OvertimeRecord | null>(null);
+
   // Substitute & 1-Year History State for Leave Approval
   const [applicantHistoryLeaves, setApplicantHistoryLeaves] = useState<LeaveRequest[]>([]);
-  const [applicantQuotaInfo, setApplicantQuotaInfo] = useState<{ totalQuota: number; usedDays: number; remaining: number }>({ totalQuota: 14, usedDays: 0, remaining: 14 });
+  const [applicantQuotaInfo, setApplicantQuotaInfo] = useState<{
+    totalQuota: number;
+    usedDays: number;
+    remaining: number;
+    emergencyQuota: number;
+    usedEmergencyDays: number;
+    remainingEmergency: number;
+  }>({
+    totalQuota: 12,
+    usedDays: 0,
+    remaining: 12,
+    emergencyQuota: 2,
+    usedEmergencyDays: 0,
+    remainingEmergency: 2,
+  });
   const [substituteCandidates, setSubstituteCandidates] = useState<UserProfile[]>([]);
   const [selectedSubstituteId, setSelectedSubstituteId] = useState<string>('');
   const [selectedSubstituteObj, setSelectedSubstituteObj] = useState<any | null>(null);
@@ -482,14 +503,19 @@ export const HrmApprovalPage: React.FC = () => {
     );
     setApplicantHistoryLeaves(applicantAll);
 
-    // Get applicant user profile for accurate quota (12 reguler/wisma atau 9 shipment)
+    // Get applicant user profile for accurate quota (12 reguler/wisma atau 9 shipment) + 2 hari cuti darurat
     const applicantUser = (users || []).find((u) => u && (u.id === leave.userId || (leave.userNip && u.nip === leave.userNip)));
-    const annualQuota = applicantUser?.annualLeaveQuota || 12;
-    const usedDays = applicantUser?.usedLeaveDays || 0;
+    const annualQuota = applicantUser?.annualLeaveQuota ?? 12;
+    const usedDays = applicantUser?.usedLeaveDays ?? 0;
+    const emergencyQuota = applicantUser?.emergencyDiscretionaryQuota ?? 2;
+    const usedEmergencyDays = applicantUser?.usedEmergencyLeaveDays ?? 0;
     setApplicantQuotaInfo({
       totalQuota: annualQuota,
       usedDays,
       remaining: Math.max(0, annualQuota - usedDays),
+      emergencyQuota,
+      usedEmergencyDays,
+      remainingEmergency: Math.max(0, emergencyQuota - usedEmergencyDays),
     });
 
     setModalOpen(true);
@@ -1329,6 +1355,18 @@ export const HrmApprovalPage: React.FC = () => {
                             <Eye className="w-3.5 h-3.5 text-primary" />
                             Detail
                           </Button>
+                          {isSuperAdmin && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setEditingLeaveItem(l)}
+                              className="h-8 text-[11px] gap-1 px-2 rounded-lg border-sky-500/30 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 font-medium"
+                              title="Edit Pengajuan Cuti (Sebelum / Sesudah Disetujui)"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">Edit</span>
+                            </Button>
+                          )}
 
                           {l.status === 'pending' ? (
                             canCurrentApproveThis ? (
@@ -1502,6 +1540,19 @@ export const HrmApprovalPage: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          {isSuperAdmin && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditingOvertimeItem(o)}
+                              className="h-8 px-2 text-[11px] gap-1 rounded-lg border-sky-500/30 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 font-medium"
+                              title="Edit Pengajuan Lembur (Sebelum / Sesudah Disetujui)"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">Edit</span>
+                            </Button>
+                          )}
                         {o.status === 'pending' ? (
                           canCurrentApproveThis ? (
                             <div className="flex items-center justify-end gap-1">
@@ -1563,6 +1614,7 @@ export const HrmApprovalPage: React.FC = () => {
                             Ditolak oleh {o.approvedByName || 'Approver'}
                           </span>
                         )}
+                        </div>
                       </td>
                     </tr>
                     );
@@ -2211,49 +2263,69 @@ export const HrmApprovalPage: React.FC = () => {
                         </td>
 
                         <td className="py-3 px-4 text-right">
-                          {item.status === 'pending' && canApprove ? (
-                            <div className="flex items-center justify-end gap-1.5">
-                              {item.kind === 'leave' ? (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    onClick={() => handleOpenLeaveDecision(item.rawItem as LeaveRequest, 'approved')}
-                                    className="h-7 px-2 text-[10.5px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                                  >
-                                    Setujui
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => handleOpenLeaveDecision(item.rawItem as LeaveRequest, 'rejected')}
-                                    className="h-7 px-2 text-[10.5px] rounded-lg border-destructive/30 text-destructive hover:bg-destructive/10"
-                                  >
-                                    Tolak
-                                  </Button>
-                                </>
-                              ) : (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    onClick={() => handleOpenOtProcess(item.rawItem as OvertimeRecord, 'approved')}
-                                    className="h-7 px-2 text-[10.5px] rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
-                                  >
-                                    Setujui
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => handleOpenOtProcess(item.rawItem as OvertimeRecord, 'rejected')}
-                                    className="h-7 px-2 text-[10.5px] rounded-lg border-destructive/30 text-destructive hover:bg-destructive/10"
-                                  >
-                                    Tolak
-                                  </Button>
-                                </>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-muted-foreground">-</span>
-                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            {isSuperAdmin && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  if (item.kind === 'leave') {
+                                    setEditingLeaveItem(item.rawItem as LeaveRequest);
+                                  } else {
+                                    setEditingOvertimeItem(item.rawItem as OvertimeRecord);
+                                  }
+                                }}
+                                className="h-7 px-2 text-[10.5px] gap-1 rounded-lg border-sky-500/30 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 font-medium"
+                                title="Edit Pengajuan (Sebelum / Sesudah Disetujui)"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Edit
+                              </Button>
+                            )}
+                            {item.status === 'pending' && canApprove ? (
+                              <>
+                                {item.kind === 'leave' ? (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      onClick={() => handleOpenLeaveDecision(item.rawItem as LeaveRequest, 'approved')}
+                                      className="h-7 px-2 text-[10.5px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                                    >
+                                      Setujui
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleOpenLeaveDecision(item.rawItem as LeaveRequest, 'rejected')}
+                                      className="h-7 px-2 text-[10.5px] rounded-lg border-destructive/30 text-destructive hover:bg-destructive/10"
+                                    >
+                                      Tolak
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      onClick={() => handleOpenOtProcess(item.rawItem as OvertimeRecord, 'approved')}
+                                      className="h-7 px-2 text-[10.5px] rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                                    >
+                                      Setujui
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleOpenOtProcess(item.rawItem as OvertimeRecord, 'rejected')}
+                                      className="h-7 px-2 text-[10.5px] rounded-lg border-destructive/30 text-destructive hover:bg-destructive/10"
+                                    >
+                                      Tolak
+                                    </Button>
+                                  </>
+                                )}
+                              </>
+                            ) : !isSuperAdmin ? (
+                              <span className="text-[11px] text-muted-foreground">-</span>
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -2443,9 +2515,26 @@ export const HrmApprovalPage: React.FC = () => {
           })()}
 
           <DialogFooter className="p-4 bg-muted/20 border-t border-border flex items-center justify-between gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setDetailModalOpen(false)} className="rounded-xl text-xs">
-              Tutup
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setDetailModalOpen(false)} className="rounded-xl text-xs">
+                Tutup
+              </Button>
+              {leaveForDetail && isSuperAdmin && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const l = leaveForDetail;
+                    setDetailModalOpen(false);
+                    setEditingLeaveItem(l);
+                  }}
+                  className="rounded-xl text-xs gap-1 border-sky-500/30 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit Cuti
+                </Button>
+              )}
+            </div>
             {leaveForDetail && leaveForDetail.status === 'pending' && canApprove && (
               <div className="flex items-center gap-2">
                 <Button
@@ -2561,7 +2650,7 @@ export const HrmApprovalPage: React.FC = () => {
                   Rekap Hak & Riwayat Cuti 1 Tahun
                 </span>
                 <Badge variant="outline" className="bg-primary/10 text-primary border-primary/20 text-[10px]">
-                  Hak: {applicantQuotaInfo.totalQuota} Hari (12+2)
+                  Hak: {applicantQuotaInfo.totalQuota + applicantQuotaInfo.emergencyQuota} Hari ({applicantQuotaInfo.totalQuota}+{applicantQuotaInfo.emergencyQuota})
                 </Badge>
               </div>
 
@@ -2569,14 +2658,21 @@ export const HrmApprovalPage: React.FC = () => {
                 <div className="p-2 rounded-lg bg-background border border-border">
                   <span className="text-[10px] text-muted-foreground block">Total Hak</span>
                   <span className="font-bold text-xs text-foreground font-mono">{applicantQuotaInfo.totalQuota} Hari</span>
+                  <span className="text-[9px] text-sky-600 dark:text-sky-400 block font-medium">+{applicantQuotaInfo.emergencyQuota} Hr Darurat</span>
                 </div>
                 <div className="p-2 rounded-lg bg-background border border-border">
                   <span className="text-[10px] text-muted-foreground block">Terpakai</span>
                   <span className="font-bold text-xs text-amber-600 font-mono">{applicantQuotaInfo.usedDays} Hari</span>
+                  {applicantQuotaInfo.usedEmergencyDays > 0 && (
+                    <span className="text-[9px] text-rose-500 block">+{applicantQuotaInfo.usedEmergencyDays} Hr Darurat</span>
+                  )}
                 </div>
                 <div className="p-2 rounded-lg bg-background border border-border">
                   <span className="text-[10px] text-muted-foreground block">Sisa Hak Cuti</span>
                   <span className="font-bold text-xs text-emerald-600 font-mono">{applicantQuotaInfo.remaining} Hari</span>
+                  <span className="text-[9px] text-sky-600 dark:text-sky-400 block font-medium">
+                    Darurat: {applicantQuotaInfo.remainingEmergency}/{applicantQuotaInfo.emergencyQuota} Hr
+                  </span>
                 </div>
               </div>
 
@@ -3791,6 +3887,22 @@ export const HrmApprovalPage: React.FC = () => {
           toast.success('Roster jadwal dan tukar shift berhasil diperbarui.');
         }}
         currentUser={user}
+      />
+
+      {/* ─── MODAL EDIT PENGAJUAN CUTI & LEMBUR (SUPERADMIN) ─── */}
+      <HrmEditCutiModal
+        open={Boolean(editingLeaveItem)}
+        onClose={() => setEditingLeaveItem(null)}
+        leave={editingLeaveItem}
+        editedBy={user?.fullName || 'Superadmin'}
+        onSuccess={() => loadData()}
+      />
+
+      <HrmEditLemburModal
+        open={Boolean(editingOvertimeItem)}
+        onClose={() => setEditingOvertimeItem(null)}
+        record={editingOvertimeItem}
+        onSuccess={() => loadData()}
       />
     </div>
   );

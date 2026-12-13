@@ -729,7 +729,8 @@ export function resolveContinuousDutyShift(
   approvedOvertime: any | null | undefined,
   currentTime: Date = new Date(),
   isOffDay: boolean = false,
-  activeClockIn?: string | null
+  activeClockIn?: string | null,
+  activeAttendanceDate?: string | null
 ): ContinuousDutyInfo {
   const baseStart = (baseShift?.startTime || '').substring(0, 5);
   const baseEnd = (baseShift?.endTime || '').substring(0, 5);
@@ -803,15 +804,24 @@ export function resolveContinuousDutyShift(
     const isSplitShiftMorning = gapOtEndToBaseStart > 90 && (clockedInForMorningOt || nowInMorningOtBeforeNightShift);
     const isSplitShiftBaseBeforeNightOt = gapBaseEndToOtStart > 90 && !baseIsCross && (clockedInForBaseMorning || (clockInMins == null && isNowInWindow(nowMins, (baseStartMins! - 120 + 1440) % 1440, (baseEndMins! + 60) % 1440)));
 
-    const isAfterCrossDayShift = baseIsCross && Math.abs(otStartMins - baseEndMins!) <= 90 && !isSplitShiftMorning;
-    const isBeforeShift = !isSplitShiftMorning && !isSplitShiftBaseBeforeNightOt && !isAfterCrossDayShift && otStartMins < baseStartMins! && otEndMins <= baseStartMins! + 60;
+    const otDateRaw = approvedOvertime?.date || approvedOvertime?.overtime_date || approvedOvertime?.overtimeDate || '';
+    const otDateNorm = otDateRaw ? String(otDateRaw).substring(0, 10) : '';
+    const attDateNorm = activeAttendanceDate ? String(activeAttendanceDate).substring(0, 10) : '';
+    const isPriorMorningOtBeforeCrossDay =
+      baseIsCross &&
+      gapOtEndToBaseStart > 90 &&
+      !isSplitShiftMorning &&
+      Boolean(otDateNorm && attDateNorm && otDateNorm === attDateNorm);
+
+    const isAfterCrossDayShift = baseIsCross && Math.abs(otStartMins - baseEndMins!) <= 90 && !isSplitShiftMorning && !isPriorMorningOtBeforeCrossDay;
+    const isBeforeShift = !isSplitShiftMorning && !isSplitShiftBaseBeforeNightOt && !isAfterCrossDayShift && !isPriorMorningOtBeforeCrossDay && otStartMins < baseStartMins! && otEndMins <= baseStartMins! + 60;
 
     if (isSplitShiftMorning) {
       dutyMode = 'split_shift';
       effectiveStart = otStart;
       effectiveEnd = otEnd;
       effectiveIsCrossDay = otIsCross;
-    } else if (isSplitShiftBaseBeforeNightOt) {
+    } else if (isSplitShiftBaseBeforeNightOt || isPriorMorningOtBeforeCrossDay) {
       dutyMode = 'regular';
       effectiveStart = baseStart;
       effectiveEnd = baseEnd;

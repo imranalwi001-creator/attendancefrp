@@ -27,6 +27,11 @@ import {
   AlertTriangle,
   Building2,
   Briefcase,
+  Sun,
+  Sunset,
+  Moon,
+  Copy,
+  Calendar,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -43,6 +48,8 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 
+type ShiftPeriod = 'PAGI' | 'SIANG' | 'MALAM' | 'OFF' | 'UNSCHEDULED';
+
 interface Employee80 {
   id: string;
   nip: string;
@@ -55,6 +62,14 @@ interface Employee80 {
   operationalGroup: string | null;
   groupName: 'SHIPMENT' | 'RUMAH TANGGA' | string;
   hasPhone: boolean;
+  shiftCode?: string | null;
+  shiftName?: string | null;
+  shiftStartTime?: string | null;
+  shiftEndTime?: string | null;
+  shiftHours?: string | null;
+  isOff?: boolean;
+  scheduleSource?: 'roster' | 'default_shift' | 'unscheduled';
+  shiftPeriod?: ShiftPeriod;
 }
 
 interface Summary80 {
@@ -63,6 +78,14 @@ interface Summary80 {
   rumahTanggaCount: number;
   withPhoneCount: number;
   withoutPhoneCount: number;
+  pagiCount?: number;
+  pagiWithPhoneCount?: number;
+  siangCount?: number;
+  siangWithPhoneCount?: number;
+  malamCount?: number;
+  malamWithPhoneCount?: number;
+  offCount?: number;
+  unscheduledCount?: number;
 }
 
 interface GatewayStatus {
@@ -72,7 +95,42 @@ interface GatewayStatus {
   hasQr?: boolean;
 }
 
-const PRESET_TEMPLATES = [
+interface PresetTemplate {
+  id: string;
+  title: string;
+  desc: string;
+  recommendedShift?: 'PAGI' | 'SIANG' | 'MALAM';
+  text: string;
+}
+
+const PRESET_TEMPLATES: PresetTemplate[] = [
+  {
+    id: 'semangat-shift-pagi',
+    title: '☀️ Ucapan Selamat Pagi & Semangat (Shift I / Pagi)',
+    desc: 'Sapaan penyemangat khusus karyawan jadwal masuk Pagi / Day Shift',
+    recommendedShift: 'PAGI',
+    text: `☀️ *SELAMAT PAGI & SELAMAT BERTUGAS!*\n*PT. FAWWAZ RESKI PERWIRA*\n\nHalo Saudara/i *{nama}* ({nip})\nPenempatan: *{divisi}* | Jadwal: *{shift}* ({jam_shift})\nTanggal: {tanggal}\n\nAwali pagi hari ini dengan doa, senyuman, dan semangat terbaik! 💪✨\nSetiap langkah dan ketelitian Anda di pagi hari adalah energi utama yang menggerakkan seluruh operasional PT. Fawwaz Reski Perwira hari ini.\n\n🔥 *Tips Semangat Dinas Pagi:*\n✅ Awali tugas dengan bismillah / doa & sarapan yang cukup\n✅ Pastikan *Clock-In* tepat waktu di area pos penugasan\n✅ Gunakan APD lengkap & utamakan selalu Keselamatan Kerja (K3)\n✅ Saling mendukung & jaga kekompakan tim di lapangan\n\nSemoga rezeki yang kita jemput hari ini berkah, kerja lancar, dan semua kembali pulang dalam keadaan sehat & selamat. *Semangat Pagi, Luar Biasa!* 🚀\n\n_Manajemen & HRD_\n_PT. FAWWAZ RESKI PERWIRA_`,
+  },
+  {
+    id: 'semangat-shift-siang',
+    title: '🌤️ Ucapan Selamat Siang & Semangat (Shift II / Siang)',
+    desc: 'Sapaan penyemangat khusus karyawan jadwal masuk Siang / Sore (Shift II)',
+    recommendedShift: 'SIANG',
+    text: `🌤️ *SELAMAT SIANG & SELAMAT BERTUGAS SHIFT II!*\n*PT. FAWWAZ RESKI PERWIRA*\n\nHalo Saudara/i *{nama}* ({nip})\nPenempatan: *{divisi}* | Jadwal: *{shift}* ({jam_shift})\nTanggal: {tanggal}\n\nSaatnya meneruskan estafet kinerja terbaik hari ini! 🔥💼\nDedikasi dan fokus Anda di *Shift II (Siang/Sore)* sangat berarti untuk menjaga kelancaran, ketepatan, dan kualitas layanan operasional perusahaan.\n\n⚡ *Pengingat Positif Dinas Shift II:*\n✅ Lakukan serah terima tugas (handover) dengan jelas bersama tim Shift I\n✅ Jangan lupa *Clock-In* tepat waktu & cek kelengkapan APD (K3)\n✅ Jaga hidrasi, konsentrasi, dan stamina hingga akhir dinas malam nanti\n✅ Tetap kompak dan saling mengingatkan keselamatan sesama rekan kerja\n\nTerima kasih atas kerja keras dan konsistensi Saudara/i *{nama}*. *Tetap Fokus, Tetap Tangguh, dan Semangat Shift II!* 💪✨\n\n_Manajemen & HRD_\n_PT. FAWWAZ RESKI PERWIRA_`,
+  },
+  {
+    id: 'semangat-shift-malam',
+    title: '🌙 Ucapan Selamat Malam & Semangat (Shift III / Malam)',
+    desc: 'Sapaan apresiasi & penyemangat khusus pejuang dinas Malam (Shift III)',
+    recommendedShift: 'MALAM',
+    text: `🌙 *SELAMAT MALAM, PEJUANG TANGGUH SHIFT III!*\n*PT. FAWWAZ RESKI PERWIRA*\n\nHalo Saudara/i *{nama}* ({nip})\nPenempatan: *{divisi}* | Jadwal: *{shift}* ({jam_shift})\nTanggal: {tanggal}\n\nApresiasi setinggi-tingginya untuk Saudara/i *{nama}* yang tetap siaga dan profesional menjaga operasional PT. Fawwaz Reski Perwira di saat banyak orang beristirahat. 🌟🛡️\nKetangguhan Anda di dinas malam adalah bukti nyata dedikasi luar biasa bagi tim dan keluarga!\n\n🛡️ *Pengingat Keselamatan Dinas Malam (Shift III):*\n✅ Pastikan kondisi fisik prima, cukup air minum, dan tetap waspada\n✅ Lakukan *Clock-In* tepat waktu & gunakan APD lengkap dengan reflektor/penerangan\n✅ Pantau area pos secara berkala & segera koordinasi dengan Korlap jika ada kendala\n✅ Utamakan K3 — keselamatan Anda adalah prioritas utama kami\n\nSemoga dinas malam ini berjalan aman, lancar, penuh keberkahan, dan esok pagi kembali berkumpul bersama keluarga tercinta dengan selamat. *Semangat Shift III, Anda Luar Biasa!* 🌙💪\n\n_Manajemen & HRD_\n_PT. FAWWAZ RESKI PERWIRA_`,
+  },
+  {
+    id: 'slip-gaji-terbit',
+    title: '🧾 Pengumuman Slip Gaji Telah Terbit',
+    desc: 'Notifikasi penerbitan slip gaji resmi personal berdasarkan nama masing-masing karyawan',
+    text: `📢 *PENGUMUMAN PENERBITAN SLIP GAJI RESMI*\n*PT. FAWWAZ RESKI PERWIRA*\n\nYth. Saudara/i *{nama}* ({nip})\nPenempatan: *{divisi}* ({grup})\n\nDengan hormat, kami informasikan bahwa *Slip Gaji Resmi Anda* periode bulan berjalan telah *TERBIT* dan dapat diakses langsung melalui aplikasi HRM PT. Fawwaz Reski Perwira.\n\n📌 *Cara Melihat & Mengunduh Slip Gaji Anda:*\n1. Buka aplikasi HRM PT. FRP di HP Anda:\n   👉 https://fawwazreskiperwira.com\n2. Login menggunakan akun Anda, lalu buka tab *Akun*.\n3. Pada kartu *Dokumen Slip Gaji*, klik *Lihat & Unduh Slip* untuk melihat rincian upah, lembur, potongan BPJS, dan total gaji bersih (THP).\n\nℹ️ Apabila terdapat pertanyaan terkait rincian slip gaji atau kendala akses, silakan hubungi bagian *Administrasi / HRD PT. Fawwaz Reski Perwira*.\n\nTerima kasih atas dedikasi dan kinerja Saudara/i *{nama}*. Tetap jaga keselamatan kerja dan kesehatan di lapangan.\n\n_Manajemen & Administrasi_\n_PT. FAWWAZ RESKI PERWIRA_`,
+  },
   {
     id: 'pengumuman-manajemen',
     title: '📢 Pengumuman Resmi Manajemen',
@@ -107,7 +165,20 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
     rumahTanggaCount: 33,
     withPhoneCount: 0,
     withoutPhoneCount: 80,
+    pagiCount: 0,
+    pagiWithPhoneCount: 0,
+    siangCount: 0,
+    siangWithPhoneCount: 0,
+    malamCount: 0,
+    malamWithPhoneCount: 0,
+    offCount: 0,
+    unscheduledCount: 0,
   });
+  const [scheduleDate, setScheduleDate] = useState<string>(() => {
+    const nowWita = new Date(Date.now() + 8 * 3600000);
+    return nowWita.toISOString().slice(0, 10);
+  });
+  const [selectedShiftFilter, setSelectedShiftFilter] = useState<'ALL' | 'PAGI' | 'SIANG' | 'MALAM' | 'OFF'>('ALL');
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatus>({
     connected: false,
     phone: '087812379189',
@@ -152,18 +223,21 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
   const abortControllerRef = useRef<boolean>(false);
 
   // Load Data from Backend
-  const loadData = async () => {
+  const loadData = async (targetDate?: string) => {
+    const dateParam = targetDate || scheduleDate;
     try {
       setIsRefreshing(true);
       const [empRes, gwRes] = await Promise.all([
-        api.get<{ success: boolean; summary: Summary80; employees: Employee80[] }>('/whatsapp/employees-80'),
+        api.get<{ success: boolean; scheduleDate?: string; summary: Summary80; employees: Employee80[] }>(
+          `/whatsapp/employees-80?date=${encodeURIComponent(dateParam)}`
+        ),
         api.get<{ success: boolean; connected: boolean; phone: string; status: string }>('/whatsapp/gateway-status').catch(() => null),
       ]);
 
       if (empRes && empRes.success) {
         setEmployees(empRes.employees);
         setSummary(empRes.summary);
-        // By default select all employees with phone
+        // By default select all employees with phone (or respect active shift filter if set)
         const initialSelected = new Set(
           empRes.employees.filter((e) => e.hasPhone).map((e) => e.id)
         );
@@ -184,7 +258,10 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    loadData(scheduleDate);
+  }, [scheduleDate]);
+
+  useEffect(() => {
     const interval = setInterval(() => {
       api.get<{ success: boolean; connected: boolean; phone: string; status: string }>('/whatsapp/gateway-status')
         .then((gwRes) => {
@@ -204,6 +281,9 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
       if (selectedGroupFilter === 'HAS_PHONE' && !emp.hasPhone) return false;
       if (selectedGroupFilter === 'NO_PHONE' && emp.hasPhone) return false;
 
+      // Shift period filter
+      if (selectedShiftFilter !== 'ALL' && emp.shiftPeriod !== selectedShiftFilter) return false;
+
       // Text search
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -211,11 +291,62 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
         const matchNip = (emp.nip || '').toLowerCase().includes(q);
         const matchDiv = (emp.divisionName || '').toLowerCase().includes(q);
         const matchPhone = (emp.phone || '').includes(q);
-        return matchName || matchNip || matchDiv || matchPhone;
+        const matchShift = (emp.shiftName || '').toLowerCase().includes(q);
+        return matchName || matchNip || matchDiv || matchPhone || matchShift;
       }
       return true;
     });
-  }, [employees, selectedGroupFilter, searchQuery]);
+  }, [employees, selectedGroupFilter, selectedShiftFilter, searchQuery]);
+
+  // Target karyawan berdasarkan shift (Pagi / Siang / Malam) & opsional terapkan template ucapan shift
+  const handleTargetByShift = (shift: 'PAGI' | 'SIANG' | 'MALAM', applyTemplate = false) => {
+    const shiftEmps = employees.filter((e) => e.shiftPeriod === shift);
+    const shiftWithPhone = shiftEmps.filter((e) => e.hasPhone);
+    setSelectedShiftFilter(shift);
+    setSelectedGroupFilter('ALL');
+    setSelectedUserIds(new Set(shiftWithPhone.map((e) => e.id)));
+
+    const shiftLabel = shift === 'PAGI' ? 'Pagi (Shift I)' : shift === 'SIANG' ? 'Siang (Shift II)' : 'Malam (Shift III)';
+
+    if (applyTemplate) {
+      const matchedTemplate = PRESET_TEMPLATES.find((t) => t.recommendedShift === shift);
+      if (matchedTemplate) {
+        setMessageTemplate(matchedTemplate.text);
+      }
+      toast.success(
+        `Template ${shiftLabel} aktif & ${shiftWithPhone.length} dari ${shiftEmps.length} karyawan jadwal ${shiftLabel} (WA siap) otomatis dipilih!`
+      );
+    } else {
+      toast.success(
+        `${shiftWithPhone.length} nomor WhatsApp karyawan jadwal ${shiftLabel} berhasil dipilih.`
+      );
+    }
+  };
+
+  // Salin daftar nomor WA khusus berdasarkan shift (Pagi / Siang / Malam)
+  const handleCopyShiftPhones = async (shift: 'PAGI' | 'SIANG' | 'MALAM') => {
+    const shiftEmps = employees.filter((e) => e.shiftPeriod === shift && e.hasPhone && e.phone);
+    const shiftLabel = shift === 'PAGI' ? 'Pagi (Shift I)' : shift === 'SIANG' ? 'Siang (Shift II)' : 'Malam (Shift III)';
+    if (shiftEmps.length === 0) {
+      toast.warning(`Belum ada nomor WhatsApp aktif untuk karyawan jadwal ${shiftLabel} pada tanggal ${scheduleDate}.`);
+      return;
+    }
+    const lines = shiftEmps.map((e) => `${e.fullName} (${e.nip}) - ${e.phone}`);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast.success(`${shiftEmps.length} nomor WhatsApp karyawan ${shiftLabel} berhasil disalin ke clipboard!`);
+    } catch {
+      toast.error('Gagal menyalin ke clipboard.');
+    }
+  };
+
+  // Pilih preset template (otomatis target shift jika template khusus shift)
+  const handleSelectPresetTemplate = (tmpl: PresetTemplate) => {
+    setMessageTemplate(tmpl.text);
+    if (tmpl.recommendedShift) {
+      handleTargetByShift(tmpl.recommendedShift, false);
+    }
+  };
 
   // Selection handlers
   const handleToggleSelectAllFiltered = () => {
@@ -277,23 +408,22 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
       });
       if (res && res.success) {
         toast.success('Nomor WhatsApp berhasil disimpan!');
-        setEmployees((prev) =>
-          prev.map((e) => {
-            if (e.id === userId) {
-              const cleanDigits = clean.replace(/[^0-9]/g, '');
-              const has = cleanDigits.length >= 9;
-              return { ...e, phone: clean || null, hasPhone: has };
-            }
-            return e;
-          })
+        const cleanDigits = clean.replace(/[^0-9]/g, '');
+        const has = cleanDigits.length >= 9;
+        const updatedList = employees.map((e) =>
+          e.id === userId ? { ...e, phone: clean || null, hasPhone: has } : e
         );
-        // Refresh summary
+        setEmployees(updatedList);
+        // Refresh summary termasuk hitungan nomor WA per shift
         setSummary((prev) => {
-          const withCount = employees.filter((e) => e.id === userId ? clean.length >= 9 : e.hasPhone).length;
+          const withCount = updatedList.filter((e) => e.hasPhone).length;
           return {
             ...prev,
             withPhoneCount: withCount,
             withoutPhoneCount: prev.totalCount - withCount,
+            pagiWithPhoneCount: updatedList.filter((e) => e.shiftPeriod === 'PAGI' && e.hasPhone).length,
+            siangWithPhoneCount: updatedList.filter((e) => e.shiftPeriod === 'SIANG' && e.hasPhone).length,
+            malamWithPhoneCount: updatedList.filter((e) => e.shiftPeriod === 'MALAM' && e.hasPhone).length,
           };
         });
         setEditingUserId(null);
@@ -312,6 +442,9 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
       nip: 'FR07001',
       divisionName: 'Wisma Biring Ere',
       groupName: 'RUMAH TANGGA',
+      shiftName: 'Shift I (Pagi)',
+      shiftHours: '07:30 - 15:30 WITA',
+      shiftPeriod: 'PAGI' as ShiftPeriod,
     };
 
     const now = new Date(Date.now() + 8 * 3600000);
@@ -322,6 +455,16 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
     const daysIndo = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const formattedDate = `${daysIndo[now.getUTCDay()]}, ${now.getUTCDate()} ${monthsIndo[now.getUTCMonth()]} ${now.getUTCFullYear()}`;
     const formattedTime = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')} WITA`;
+    const shiftPeriodLabel =
+      target.shiftPeriod === 'PAGI'
+        ? 'Pagi (Shift I)'
+        : target.shiftPeriod === 'SIANG'
+        ? 'Siang (Shift II)'
+        : target.shiftPeriod === 'MALAM'
+        ? 'Malam (Shift III)'
+        : target.shiftPeriod === 'OFF'
+        ? 'OFF / Libur'
+        : 'Reguler';
 
     return messageTemplate
       .replace(/{nama}/gi, target.fullName)
@@ -331,6 +474,9 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
       .replace(/{division}/gi, target.divisionName || 'Operasional Lapangan')
       .replace(/{grup}/gi, target.groupName)
       .replace(/{group}/gi, target.groupName)
+      .replace(/{shift}/gi, target.shiftName || shiftPeriodLabel)
+      .replace(/{jam_shift}/gi, target.shiftHours || '07:30 - 15:30 WITA')
+      .replace(/{waktu_shift}/gi, shiftPeriodLabel)
       .replace(/{tanggal}/gi, formattedDate)
       .replace(/{date}/gi, formattedDate)
       .replace(/{waktu}/gi, formattedTime)
@@ -397,6 +543,9 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
               phone: emp.phone || '',
               group: emp.groupName,
               division: emp.divisionName || '',
+              shiftName: emp.shiftName || '',
+              shiftHours: emp.shiftHours || '',
+              shiftPeriod: emp.shiftPeriod || '',
             },
           ],
           messageTemplate,
@@ -481,7 +630,7 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
           <Button
             variant="outline"
             size="sm"
-            onClick={loadData}
+            onClick={() => loadData(scheduleDate)}
             disabled={isRefreshing}
             className="rounded-xl text-xs gap-1.5 h-9"
           >
@@ -572,6 +721,198 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
         </Card>
       </div>
 
+      {/* ─── TARGET NOMOR WHATSAPP BERDASARKAN JADWAL SHIFT (PAGI / SIANG / MALAM) ─── */}
+      <Card className="rounded-3xl border-border/70 shadow-xs overflow-hidden">
+        <CardHeader className="p-4 md:p-5 border-b border-border/50 bg-muted/20">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-sm font-extrabold flex items-center gap-2">
+                <Clock className="w-4 h-4 text-emerald-600" />
+                Target Nomor WhatsApp Berdasarkan Jadwal Shift (Pagi / Siang / Malam)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Otomatis pisahkan nomor WhatsApp karyawan berdasarkan jadwal masuk Pagi, Siang, dan Malam agar pesan ucapan terkirim tepat sasaran.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-border bg-background">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="text-[11px] font-semibold text-muted-foreground">Tanggal Roster:</span>
+                <input
+                  type="date"
+                  value={scheduleDate}
+                  onChange={(e) => setScheduleDate(e.target.value)}
+                  className="text-xs font-mono font-bold bg-transparent text-foreground focus:outline-none cursor-pointer"
+                />
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-4 md:p-5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {/* SHIFT I / PAGI */}
+            <div
+              className={`rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 ${
+                selectedShiftFilter === 'PAGI'
+                  ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/30'
+                  : 'border-border/70 bg-card hover:border-amber-400/60'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <Sun className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-extrabold text-foreground">Shift I / Pagi &amp; Day Shift</h4>
+                    <p className="text-[10px] text-muted-foreground font-mono">07:30 - 15:30 / 16:30 WITA</p>
+                  </div>
+                </div>
+                <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                  {summary.pagiCount || 0} Orang
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] bg-background/70 rounded-xl px-3 py-2 border border-border/50">
+                <span className="text-muted-foreground">Nomor WA Siap Kirim:</span>
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {summary.pagiWithPhoneCount || 0} / {summary.pagiCount || 0} WA
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleTargetByShift('PAGI', true)}
+                  className="flex-1 h-8 rounded-xl text-[11px] font-bold bg-amber-500 hover:bg-amber-600 text-white gap-1.5"
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  Pilih &amp; Ucapan Pagi
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  onClick={() => handleCopyShiftPhones('PAGI')}
+                  title="Salin daftar nomor WA Shift Pagi"
+                  className="h-8 w-8 rounded-xl shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            {/* SHIFT II / SIANG */}
+            <div
+              className={`rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 ${
+                selectedShiftFilter === 'SIANG'
+                  ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/30'
+                  : 'border-border/70 bg-card hover:border-orange-400/60'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                    <Sunset className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-extrabold text-foreground">Shift II / Siang &amp; Sore</h4>
+                    <p className="text-[10px] text-muted-foreground font-mono">15:30 - 22:30 WITA</p>
+                  </div>
+                </div>
+                <Badge variant="outline" className="border-orange-500/40 bg-orange-500/10 text-orange-700 dark:text-orange-300 text-[10px] font-bold shrink-0">
+                  {summary.siangCount || 0} Orang
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] bg-background/70 rounded-xl px-3 py-2 border border-border/50">
+                <span className="text-muted-foreground">Nomor WA Siap Kirim:</span>
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {summary.siangWithPhoneCount || 0} / {summary.siangCount || 0} WA
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleTargetByShift('SIANG', true)}
+                  className="flex-1 h-8 rounded-xl text-[11px] font-bold bg-orange-600 hover:bg-orange-700 text-white gap-1.5"
+                >
+                  <Sunset className="w-3.5 h-3.5" />
+                  Pilih &amp; Ucapan Shift II
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  onClick={() => handleCopyShiftPhones('SIANG')}
+                  title="Salin daftar nomor WA Shift II (Siang)"
+                  className="h-8 w-8 rounded-xl shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            {/* SHIFT III / MALAM */}
+            <div
+              className={`rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 ${
+                selectedShiftFilter === 'MALAM'
+                  ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/30'
+                  : 'border-border/70 bg-card hover:border-indigo-400/60'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <Moon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-extrabold text-foreground">Shift III / Malam</h4>
+                    <p className="text-[10px] text-muted-foreground font-mono">22:30 - 07:30 WITA</p>
+                  </div>
+                </div>
+                <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold shrink-0">
+                  {summary.malamCount || 0} Orang
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] bg-background/70 rounded-xl px-3 py-2 border border-border/50">
+                <span className="text-muted-foreground">Nomor WA Siap Kirim:</span>
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {summary.malamWithPhoneCount || 0} / {summary.malamCount || 0} WA
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleTargetByShift('MALAM', true)}
+                  className="flex-1 h-8 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  Pilih &amp; Ucapan Shift III
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  onClick={() => handleCopyShiftPhones('MALAM')}
+                  title="Salin daftar nomor WA Shift III (Malam)"
+                  className="h-8 w-8 rounded-xl shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* ─── TWO COLUMNS: EDITOR & PREVIEW ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* LEFT COLUMN: MESSAGE COMPOSER (7 COLS) */}
@@ -605,15 +946,31 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
                   {PRESET_TEMPLATES.map((tmpl) => (
                     <button
                       key={tmpl.id}
-                      onClick={() => setMessageTemplate(tmpl.text)}
-                      className={`p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                      onClick={() => handleSelectPresetTemplate(tmpl)}
+                      className={`p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between gap-1 ${
                         messageTemplate === tmpl.text
                           ? 'border-emerald-500 bg-emerald-500/10 text-foreground'
                           : 'border-border/70 hover:border-border hover:bg-muted/40 text-muted-foreground'
                       }`}
                     >
-                      <span className="text-xs font-bold text-foreground block truncate">{tmpl.title}</span>
-                      <span className="text-[10px] text-muted-foreground mt-0.5 line-clamp-1">{tmpl.desc}</span>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-bold text-foreground block truncate">{tmpl.title}</span>
+                        {tmpl.recommendedShift && (
+                          <Badge
+                            variant="outline"
+                            className={`text-[9px] px-1.5 py-0 font-bold shrink-0 ${
+                              tmpl.recommendedShift === 'PAGI'
+                                ? 'border-amber-500/50 text-amber-600 bg-amber-500/10'
+                                : tmpl.recommendedShift === 'SIANG'
+                                ? 'border-orange-500/50 text-orange-600 bg-orange-500/10'
+                                : 'border-indigo-500/50 text-indigo-600 bg-indigo-500/10'
+                            }`}
+                          >
+                            Auto-Target {tmpl.recommendedShift}
+                          </Badge>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-muted-foreground line-clamp-1">{tmpl.desc}</span>
                     </button>
                   ))}
                 </div>
@@ -631,6 +988,8 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
                     { tag: '{nip}', label: 'NIP' },
                     { tag: '{divisi}', label: 'Penempatan/Pos' },
                     { tag: '{grup}', label: 'Grup Operasional' },
+                    { tag: '{shift}', label: 'Nama Shift' },
+                    { tag: '{jam_shift}', label: 'Jam Masuk-Pulang' },
                     { tag: '{tanggal}', label: 'Tanggal Hari Ini' },
                     { tag: '{waktu}', label: 'Jam WITA' },
                   ].map((t) => (
@@ -890,6 +1249,32 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
               ))}
             </div>
           </div>
+
+          {/* Shift Period Filter Bar */}
+          <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-border/40 mt-2">
+            <span className="text-[11px] font-bold text-muted-foreground mr-1">Filter Jadwal Shift ({scheduleDate}):</span>
+            {[
+              { key: 'ALL', label: 'Semua Shift' },
+              { key: 'PAGI', label: `☀️ Pagi / Shift I (${summary.pagiCount || 0})` },
+              { key: 'SIANG', label: `🌤️ Siang / Shift II (${summary.siangCount || 0})` },
+              { key: 'MALAM', label: `🌙 Malam / Shift III (${summary.malamCount || 0})` },
+              { key: 'OFF', label: `Libur / OFF (${summary.offCount || 0})` },
+            ].map((st) => (
+              <Button
+                key={st.key}
+                size="sm"
+                variant={selectedShiftFilter === st.key ? 'default' : 'outline'}
+                onClick={() => setSelectedShiftFilter(st.key as any)}
+                className={`text-[11px] h-7 px-2.5 rounded-xl font-medium ${
+                  selectedShiftFilter === st.key
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white font-bold border-emerald-600'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                {st.label}
+              </Button>
+            ))}
+          </div>
         </CardHeader>
 
         <CardContent className="p-0">
@@ -908,6 +1293,7 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
                   <th className="p-3 w-24">NIP</th>
                   <th className="p-3">Nama Karyawan</th>
                   <th className="p-3 w-32">Grup Operasional</th>
+                  <th className="p-3 min-w-[155px]">Jadwal Shift</th>
                   <th className="p-3">Penempatan / Pos</th>
                   <th className="p-3 min-w-[200px]">Nomor WhatsApp</th>
                   <th className="p-3 w-28 text-center">Status</th>
@@ -916,7 +1302,7 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
               <tbody className="divide-y divide-border/40">
                 {filteredEmployees.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                    <td colSpan={8} className="p-8 text-center text-muted-foreground">
                       Tidak ada karyawan yang sesuai dengan filter pencarian.
                     </td>
                   </tr>
@@ -958,6 +1344,42 @@ export const HrmWhatsAppBroadcast80Page: React.FC = () => {
                           >
                             {emp.groupName}
                           </Badge>
+                        </td>
+                        <td className="p-3">
+                          {emp.shiftPeriod === 'PAGI' ? (
+                            <div className="space-y-0.5">
+                              <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300 text-[10px] font-bold">
+                                ☀️ Pagi {emp.shiftCode ? `(${emp.shiftCode})` : ''}
+                              </Badge>
+                              <span className="block text-[10px] text-muted-foreground font-mono">
+                                {emp.shiftHours || emp.shiftName || '07:30 - 15:30'}
+                              </span>
+                            </div>
+                          ) : emp.shiftPeriod === 'SIANG' ? (
+                            <div className="space-y-0.5">
+                              <Badge variant="outline" className="border-orange-500/40 text-orange-700 bg-orange-50 dark:bg-orange-950/40 dark:text-orange-300 text-[10px] font-bold">
+                                🌤️ Siang / Shift II
+                              </Badge>
+                              <span className="block text-[10px] text-muted-foreground font-mono">
+                                {emp.shiftHours || emp.shiftName || '15:30 - 22:30'}
+                              </span>
+                            </div>
+                          ) : emp.shiftPeriod === 'MALAM' ? (
+                            <div className="space-y-0.5">
+                              <Badge variant="outline" className="border-indigo-500/40 text-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-300 text-[10px] font-bold">
+                                🌙 Malam / Shift III
+                              </Badge>
+                              <span className="block text-[10px] text-muted-foreground font-mono">
+                                {emp.shiftHours || emp.shiftName || '22:30 - 07:30'}
+                              </span>
+                            </div>
+                          ) : emp.shiftPeriod === 'OFF' ? (
+                            <Badge variant="outline" className="border-slate-400/40 text-slate-600 bg-slate-100 dark:bg-slate-800/60 dark:text-slate-300 text-[10px] font-bold">
+                              OFF / Libur
+                            </Badge>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground italic">Belum dijadwalkan</span>
+                          )}
                         </td>
                         <td className="p-3 text-muted-foreground font-medium">
                           {emp.divisionName || 'Operasional Lapangan'}

@@ -10,6 +10,7 @@ import {
   PayrollSlip,
   EmployeeSalaryProfile,
   PayrollSettings,
+  isOfficialFrEmployee,
 } from '@/types/hrm';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -229,8 +230,8 @@ const periodStatusBadge = (s: string) => {
 const slipStatusBadge = (s: string) => {
   const map: Record<string, { label: string; cls: string }> = {
     draft: { label: 'Draft', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-    approved: { label: 'Disetujui', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-    paid: { label: 'Lunas', cls: 'bg-violet-50 text-violet-700 border-violet-200' },
+    approved: { label: 'Disetujui', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+    paid: { label: 'Terbit / Lunas', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   };
   const m = map[s] || map.draft;
   return (
@@ -258,29 +259,42 @@ const PrintSlipModal: React.FC<{
       * { box-sizing: border-box; margin: 0; padding: 0; }
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; font-size: 10pt; color: #000; background: #fff; }
       .pw { max-width: 860px; margin: 20px auto; padding: 10px; }
-      .official-box { width: 100%; border: 2.5px solid #000; background: #fff; color: #000; }
-      .box-hdr { display: flex; border-bottom: 2px solid #000; min-height: 60px; align-items: stretch; }
-      .hdr-logo { width: 80px; padding: 6px; display: flex; align-items: center; justify-content: center; border-right: 2px solid #000; }
+      .official-box { position: relative; overflow: hidden; width: 100%; border: 2px solid #0f172a; border-top: 4px solid #047857; background: #fff; color: #0f172a; }
+      .slip-watermark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+      .slip-watermark img { width: 220px; height: 220px; object-fit: contain; opacity: 0.07; }
+      .slip-content-layer { position: relative; z-index: 1; }
+      .box-hdr { display: flex; border-bottom: 1.5px solid #0f172a; min-height: 66px; align-items: stretch; background: rgba(248,250,252,0.7); }
+      .hdr-logo { width: 78px; padding: 8px; display: flex; align-items: center; justify-content: center; border-right: 1.5px solid #0f172a; flex-shrink: 0; }
       .hdr-logo img { max-width: 50px; max-height: 50px; object-fit: contain; }
-      .hdr-company { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 0 16px; text-align: center; }
-      .hdr-company-name { font-size: 13.5pt; font-weight: 900; text-decoration: underline; text-underline-offset: 3px; letter-spacing: 0.5px; }
-      .hdr-company-sub { font-size: 13.5pt; font-weight: 900; letter-spacing: 0.5px; margin-top: 1px; }
-      .hdr-title { width: 340px; border-left: 2px solid #000; padding: 8px 16px; display: flex; flex-direction: column; justify-content: center; text-align: right; }
-      .doc-title { font-size: 11pt; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; }
-      .doc-period { font-size: 10pt; font-weight: 700; margin-top: 4px; }
-      .emp-info { padding: 8px 16px; border-bottom: 2px solid #000; position: relative; font-size: 10pt; font-weight: 700; }
-      .emp-row { display: flex; margin-bottom: 3px; }
-      .emp-lbl { width: 80px; font-weight: 800; }
-      .emp-date { position: absolute; right: 16px; bottom: 8px; font-size: 9.5pt; font-weight: 600; }
-      .columns-wrap { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 2px solid #000; }
-      .col-left { border-right: 2px solid #000; display: flex; flex-direction: column; justify-content: space-between; }
+      .hdr-company { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 6px 14px; text-align: center; }
+      .hdr-company-name { font-size: 13pt; font-weight: 900; letter-spacing: 0.5px; white-space: nowrap; color: #0f172a; }
+      .hdr-company-sub { font-size: 8pt; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: #475569; margin-top: 2px; }
+      .hdr-title { width: 245px; border-left: 1.5px solid #0f172a; padding: 8px 14px; display: flex; flex-direction: column; justify-content: center; text-align: right; flex-shrink: 0; }
+      .doc-title { font-size: 10.5pt; font-weight: 900; text-transform: uppercase; letter-spacing: 0.6px; white-space: nowrap; color: #047857; }
+      .doc-period { font-size: 9pt; font-weight: 700; margin-top: 3px; white-space: nowrap; color: #0f172a; }
+      .emp-info { padding: 10px 16px; border-bottom: 1.5px solid #0f172a; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; font-size: 9.5pt; }
+      .emp-row { display: flex; align-items: baseline; }
+      .emp-lbl { width: 68px; font-weight: 800; color: #475569; font-size: 8.5pt; text-transform: uppercase; letter-spacing: 0.4px; }
+      .emp-val { font-weight: 700; color: #0f172a; }
+      .emp-date { text-align: right; font-size: 8.5pt; font-weight: 600; color: #475569; align-self: end; }
+      .columns-wrap { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1.5px solid #0f172a; }
+      .col-left { border-right: 1.5px solid #0f172a; display: flex; flex-direction: column; justify-content: space-between; }
       .col-right { display: flex; flex-direction: column; justify-content: space-between; }
-      .sec-hdr { border-bottom: 2px solid #000; padding: 6px 12px; font-size: 10pt; font-weight: 900; text-align: center; letter-spacing: 0.5px; text-transform: uppercase; }
-      .item-list { padding: 8px 14px; min-height: 95px; }
-      .item-row { display: flex; justify-content: space-between; font-size: 9.5pt; font-weight: 600; margin-bottom: 5px; }
-      .total-row { border-top: 2px solid #000; padding: 6px 14px; display: flex; justify-content: space-between; font-size: 10pt; font-weight: 900; }
-      .bottom-wrap { display: grid; grid-template-columns: 1fr 1fr; }
-      .thp-box { border-left: 2px solid #000; padding: 7px 14px; display: flex; justify-content: space-between; font-size: 10.5pt; font-weight: 900; background: #fafafa; }
+      .sec-hdr { border-bottom: 1.5px solid #0f172a; padding: 6px 14px; font-size: 9pt; font-weight: 900; letter-spacing: 0.8px; text-transform: uppercase; background: rgba(248,250,252,0.4); color: #0f172a; }
+      .item-list { padding: 10px 14px; flex: 1; background: transparent; }
+      .item-row { display: flex; justify-content: space-between; align-items: center; font-size: 9.5pt; padding: 5px 0; border-bottom: 1px dotted #cbd5e1; }
+      .item-row:last-child { border-bottom: none; }
+      .amt { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; font-weight: 700; display: inline-flex; justify-content: space-between; min-width: 112px; }
+      .total-row { border-top: 1.5px solid #0f172a; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 9.5pt; font-weight: 900; background: rgba(248,250,252,0.4); }
+      .bottom-wrap { display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; }
+      .terbilang-box { padding: 9px 14px; display: flex; flex-direction: column; justify-content: center; font-size: 8.5pt; line-height: 1.4; background: rgba(255,255,255,0.55); }
+      .thp-box { border-left: 1.5px solid #0f172a; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 10.5pt; font-weight: 900; background: rgba(236,253,245,0.65); color: #064e3b; }
+      .slip-sig-wrap { border-top: 1.5px solid #0f172a; padding: 12px 20px 10px 20px; display: flex; justify-content: flex-end; background: transparent; }
+      .slip-sig-box { text-align: center; min-width: 230px; }
+      .slip-sig-role { font-size: 9pt; font-weight: 700; color: #0f172a; line-height: 1.35; }
+      .slip-sig-gap { height: 64px; }
+      .slip-sig-name { font-size: 9.5pt; font-weight: 900; text-decoration: underline; text-underline-offset: 3px; color: #0f172a; }
+      .slip-note-bar { border-top: 1px dashed #94a3b8; padding: 7px 14px; font-size: 7.8pt; font-style: italic; color: #475569; line-height: 1.45; background: rgba(248,250,252,0.55); }
       @media print {
         body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         .pw { margin: 0; padding: 0; max-width: 100%; }
@@ -394,163 +408,206 @@ const PrintSlipModal: React.FC<{
         <div className="p-6 md:p-8 bg-slate-50 dark:bg-slate-900/40 flex justify-center">
           <div className="w-full max-w-[840px] bg-white p-4 rounded-xl shadow-xs" ref={printRef}>
             {templateMode === 'official' ? (
-              /* ── FORMAT RESMI KOTAK TABEL PERSIS FOTO TEMPLATE ── */
-              <div className="official-box border-[2.5px] border-black bg-white text-black font-sans text-xs">
-                {/* 1. Header Bar: Logo | PT. FAWWAZ RESKI PERWIRA | SLIP GAJI KARYAWAN PERIODE */}
-                <div className="box-hdr flex border-b-2 border-black min-h-[64px] items-stretch">
-                  <div className="hdr-logo w-20 p-2 flex items-center justify-center border-r-2 border-black shrink-0">
+              /* ── FORMAT RESMI KOTAK FRP (PRESISI, MODERN, WATERMARK LOGO & TERBILANG) ── */
+              <div className="official-box relative overflow-hidden border-2 border-slate-900 border-t-4 border-t-emerald-700 bg-white text-slate-900 font-sans text-xs">
+                {/* Watermark Logo Perusahaan (Halus & Ikut Tercetak di PDF) */}
+                <div className="slip-watermark pointer-events-none select-none absolute inset-0 flex items-center justify-center z-0">
+                  <img
+                    src={appSettings.logoUrl || defaultLogo}
+                    alt=""
+                    aria-hidden="true"
+                    className="w-56 h-56 object-contain opacity-[0.07]"
+                  />
+                </div>
+
+                <div className="slip-content-layer relative z-10">
+                {/* 1. Header Bar: Logo | PT. FAWWAZ RESKI PERWIRA (1 Baris Utuh) | SLIP GAJI KARYAWAN PERIODE */}
+                <div className="box-hdr flex border-b-[1.5px] border-slate-900 min-h-[68px] items-stretch bg-slate-50/70">
+                  <div className="hdr-logo w-20 p-2 flex items-center justify-center border-r-[1.5px] border-slate-900 shrink-0">
                     <img
                       src={appSettings.logoUrl || defaultLogo}
                       alt="Logo"
                       className="w-12 h-12 object-contain"
                     />
                   </div>
-                  <div className="hdr-company flex-1 flex flex-col justify-center px-4 text-center">
-                    <div className="hdr-company-name font-black text-sm md:text-base tracking-wider underline underline-offset-4">
-                      PT. FAWWAZ RESKI
+                  <div className="hdr-company flex-1 flex flex-col justify-center px-3 text-center min-w-0">
+                    <div className="hdr-company-name font-black text-sm md:text-[16px] tracking-wide whitespace-nowrap text-slate-900">
+                      PT. FAWWAZ RESKI PERWIRA
                     </div>
-                    <div className="hdr-company-sub font-black text-sm md:text-base tracking-wider mt-0.5">
-                      PERWIRA
+                    <div className="hdr-company-sub text-[10px] font-bold tracking-[0.14em] uppercase text-slate-500 mt-0.5">
+                      Tenaga Alih Daya &amp; Operasional
                     </div>
                   </div>
-                  <div className="hdr-title w-72 md:w-80 border-l-2 border-black px-4 py-2 flex flex-col justify-center text-right shrink-0">
-                    <div className="doc-title font-black text-xs md:text-sm tracking-wider uppercase">
+                  <div className="hdr-title w-60 md:w-64 border-l-[1.5px] border-slate-900 px-3.5 py-2 flex flex-col justify-center text-right shrink-0">
+                    <div className="doc-title font-black text-xs md:text-sm tracking-wider uppercase whitespace-nowrap text-emerald-700">
                       SLIP GAJI KARYAWAN
                     </div>
-                    <div className="doc-period font-bold text-xs mt-1">
+                    <div className="doc-period font-bold text-[11px] mt-1 whitespace-nowrap text-slate-800">
                       PERIODE : <span className="uppercase">{slip.periodLabel}</span>
                     </div>
                   </div>
                 </div>
 
-                {/* 2. Employee Info: NAMA, ID, Dicetak Tanggal */}
-                <div className="emp-info p-3 border-b-2 border-black relative text-xs font-bold leading-relaxed">
-                  <div className="emp-row flex">
-                    <span className="emp-lbl w-20 font-extrabold">NAMA</span>
-                    <span>: {slip.userName}</span>
+                {/* 2. Employee Info: NAMA, ID, Tanggal Cetak */}
+                <div className="emp-info px-4 py-3 border-b-[1.5px] border-slate-900 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                  <div className="space-y-1">
+                    <div className="emp-row flex items-baseline">
+                      <span className="emp-lbl w-16 font-extrabold text-[10.5px] uppercase tracking-wider text-slate-500">NAMA</span>
+                      <span className="font-bold text-slate-900">: {slip.userName}</span>
+                    </div>
+                    <div className="emp-row flex items-baseline">
+                      <span className="emp-lbl w-16 font-extrabold text-[10.5px] uppercase tracking-wider text-slate-500">ID / NIP</span>
+                      <span className="font-mono font-bold text-slate-900">: {slip.userNip}</span>
+                    </div>
                   </div>
-                  <div className="emp-row flex">
-                    <span className="emp-lbl w-20 font-extrabold">ID</span>
-                    <span>: {slip.userNip}</span>
-                  </div>
-                  <div className="emp-date absolute right-4 bottom-2 text-right text-[11px] font-semibold text-slate-700">
-                    Dicetak Tanggal : {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: '2-digit', year: 'numeric' })}
+                  <div className="emp-date flex flex-col justify-end sm:items-end text-[11px] font-semibold text-slate-600">
+                    {slip.divisionName && slip.divisionName !== '-' && (
+                      <span className="text-slate-700 font-bold">{slip.divisionName}</span>
+                    )}
+                    <span>Dicetak : {new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}</span>
                   </div>
                 </div>
 
-                {/* 3. Two Columns: PENDAPATAN vs POTONGAN */}
-                <div className="columns-wrap grid grid-cols-2 border-b-2 border-black">
+                {/* 3. Two Columns: PENDAPATAN vs POTONGAN (Zero Stray Colons, Tabular Alignment) */}
+                <div className="columns-wrap grid grid-cols-2 border-b-[1.5px] border-slate-900">
                   {/* Kolom Pendapatan */}
-                  <div className="col-left border-r-2 border-black flex flex-col justify-between">
+                  <div className="col-left border-r-[1.5px] border-slate-900 flex flex-col justify-between">
                     <div>
-                      <div className="sec-hdr border-b-2 border-black py-1.5 px-3 font-black text-center text-xs tracking-wider uppercase bg-slate-50/50">
-                        PENDAPATAN :
+                      <div className="sec-hdr border-b-[1.5px] border-slate-900 py-1.5 px-4 font-black text-[11px] tracking-widest uppercase bg-slate-50/40 text-slate-800">
+                        A. PENDAPATAN
                       </div>
-                      <div className="item-list p-3 space-y-2 text-xs">
-                        <div className="item-row flex items-center">
-                          <span className="font-semibold w-36">Upah</span>
-                          <span className="font-mono font-bold mr-2">:</span>
-                          <span className="font-mono font-bold">Rp {upahVal.toLocaleString('id-ID')}</span>
+                      <div className="item-list px-4 py-2.5 text-xs">
+                        <div className="item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300">
+                          <span className="font-semibold text-slate-700">Upah Pokok</span>
+                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                            <span>Rp</span>
+                            <span>{upahVal.toLocaleString('id-ID')}</span>
+                          </span>
                         </div>
-                        <div className="item-row flex items-center">
-                          <span className="font-semibold w-36">Lembur</span>
-                          <span className="font-mono font-bold mr-2">:</span>
-                          <span className="font-mono font-bold">{lemburVal > 0 ? `Rp ${lemburVal.toLocaleString('id-ID')}` : ''}</span>
+                        <div className="item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300">
+                          <span className="font-semibold text-slate-700">Lembur</span>
+                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                            <span>Rp</span>
+                            <span>{lemburVal > 0 ? lemburVal.toLocaleString('id-ID') : '-'}</span>
+                          </span>
                         </div>
-                        <div className="item-row flex items-center">
-                          <span className="font-semibold w-36">Pesangon {periodMonthName}</span>
-                          <span className="font-mono font-bold mr-2">:</span>
-                          <span className="font-mono font-bold">{pesangonVal > 0 ? `Rp ${pesangonVal.toLocaleString('id-ID')}` : ''}</span>
-                        </div>
-                        <div className="item-row flex items-center">
-                          <span className="font-semibold w-36"></span>
-                          <span className="font-mono font-bold mr-2">:</span>
-                        </div>
+                        {pesangonVal > 0 && (
+                          <div className="item-row flex items-center justify-between py-1.5">
+                            <span className="font-semibold text-slate-700">Pesangon {periodMonthName}</span>
+                            <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                              <span>Rp</span>
+                              <span>{pesangonVal.toLocaleString('id-ID')}</span>
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <div className="total-row border-t-2 border-black py-2 px-3 flex items-center font-black text-xs bg-slate-50/30">
-                      <span className="w-36">Total Pendapatan</span>
-                      <span className="font-mono mr-2">:</span>
-                      <span className="font-mono">Rp {totalPendapatanVal.toLocaleString('id-ID')}</span>
+                    <div className="total-row border-t-[1.5px] border-slate-900 py-2 px-4 flex items-center justify-between font-black text-xs bg-slate-50/40">
+                      <span className="text-slate-900">Total Pendapatan</span>
+                      <span className="amt font-mono tabular-nums inline-flex justify-between w-28 text-slate-900">
+                        <span>Rp</span>
+                        <span>{totalPendapatanVal.toLocaleString('id-ID')}</span>
+                      </span>
                     </div>
                   </div>
 
                   {/* Kolom Potongan */}
                   <div className="col-right flex flex-col justify-between">
                     <div>
-                      <div className="sec-hdr border-b-2 border-black py-1.5 px-3 font-black text-center text-xs tracking-wider uppercase bg-slate-50/50">
-                        POTONGAN :
+                      <div className="sec-hdr border-b-[1.5px] border-slate-900 py-1.5 px-4 font-black text-[11px] tracking-widest uppercase bg-slate-50/40 text-slate-800">
+                        B. POTONGAN
                       </div>
-                      <div className="item-list p-3 space-y-2 text-xs">
-                        <div className="item-row flex items-center justify-between">
-                          <span className="font-semibold">BPJS Ketenagakerjaan 3%</span>
-                          <div className="flex items-center font-mono font-bold">
-                            <span>: Rp</span>
-                            <span className="w-20 text-right">{bpjsTkVal.toLocaleString('id-ID')}</span>
-                          </div>
+                      <div className="item-list px-4 py-2.5 text-xs">
+                        <div className="item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300">
+                          <span className="font-semibold text-slate-700">BPJS Ketenagakerjaan 3%</span>
+                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                            <span>Rp</span>
+                            <span>{bpjsTkVal.toLocaleString('id-ID')}</span>
+                          </span>
                         </div>
-                        <div className="item-row flex items-center justify-between">
-                          <span className="font-semibold">BPJS Kesehatan 1%</span>
-                          <div className="flex items-center font-mono font-bold">
-                            <span>: Rp</span>
-                            <span className="w-20 text-right">{bpjsKesVal.toLocaleString('id-ID')}</span>
-                          </div>
+                        <div className="item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300">
+                          <span className="font-semibold text-slate-700">BPJS Kesehatan 1%</span>
+                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                            <span>Rp</span>
+                            <span>{bpjsKesVal.toLocaleString('id-ID')}</span>
+                          </span>
                         </div>
-                        <div className="item-row flex items-center justify-between">
-                          <div className="flex items-center flex-1 pr-2">
-                            <span className="font-semibold">Presensi / Alpa</span>
-                            <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
-                              <span>:</span>
-                              <span className="font-normal">{alpaDays > 0 ? `${alpaDays} Hari @` : 'Hari  @'}</span>
+                        {(slip.otherDeductions || []).map((od, odIdx) => (
+                          od.amount > 0 ? (
+                            <div key={odIdx} className="item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300">
+                              <span className="font-semibold text-slate-700">{od.name}</span>
+                              <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                                <span>Rp</span>
+                                <span>{Number(od.amount).toLocaleString('id-ID')}</span>
+                              </span>
                             </div>
-                          </div>
-                          <div className="flex items-center font-mono font-bold">
-                            <span>: Rp</span>
-                            <span className="w-20 text-right">{alpaVal > 0 ? alpaVal.toLocaleString('id-ID') : '-'}</span>
-                          </div>
+                          ) : null
+                        ))}
+                        <div className={`item-row flex items-center justify-between py-1.5 ${lateVal > 0 ? 'border-b border-dotted border-slate-300' : ''}`}>
+                          <span className="font-semibold text-slate-700">
+                            Presensi / Alpa{alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}
+                          </span>
+                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                            <span>Rp</span>
+                            <span>{alpaVal > 0 ? alpaVal.toLocaleString('id-ID') : '-'}</span>
+                          </span>
                         </div>
-                        <div className="item-row flex items-center justify-between">
-                          <div className="flex items-center flex-1 pr-2">
-                            <span className="font-semibold">
-                              {lateVal > 0 ? 'Denda Keterlambatan' : ''}
+                        {lateVal > 0 && (
+                          <div className="item-row flex items-center justify-between py-1.5">
+                            <span className="font-semibold text-slate-700">Denda Keterlambatan</span>
+                            <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                              <span>Rp</span>
+                              <span>{lateVal.toLocaleString('id-ID')}</span>
                             </span>
-                            {lateVal === 0 && (
-                              <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
-                                <span>:</span>
-                              </div>
-                            )}
                           </div>
-                          {lateVal > 0 ? (
-                            <div className="flex items-center font-mono font-bold">
-                              <span>: Rp</span>
-                              <span className="w-20 text-right">{lateVal.toLocaleString('id-ID')}</span>
-                            </div>
-                          ) : (
-                            <div className="w-28"></div>
-                          )}
-                        </div>
+                        )}
                       </div>
                     </div>
-                    <div className="total-row border-t-2 border-black py-2 px-3 flex items-center justify-between font-black text-xs bg-slate-50/30">
-                      <span>Total Potongan</span>
-                      <div className="flex items-center font-mono">
-                        <span>: Rp</span>
-                        <span className="w-20 text-right">{totalPotonganVal.toLocaleString('id-ID')}</span>
-                      </div>
+                    <div className="total-row border-t-[1.5px] border-slate-900 py-2 px-4 flex items-center justify-between font-black text-xs bg-slate-50/40">
+                      <span className="text-slate-900">Total Potongan</span>
+                      <span className="amt font-mono tabular-nums inline-flex justify-between w-28 text-slate-900">
+                        <span>Rp</span>
+                        <span>{totalPotonganVal.toLocaleString('id-ID')}</span>
+                      </span>
                     </div>
                   </div>
                 </div>
 
-                {/* 4. Bottom Block: Jumlah Gaji (THP) */}
-                <div className="bottom-wrap grid grid-cols-2">
-                  <div></div>
-                  <div className="thp-box border-l-2 border-black py-2 px-3 flex items-center justify-between font-black text-sm bg-slate-100">
-                    <span className="uppercase tracking-wide">Jumlah Gaji</span>
-                    <div className="flex items-center font-mono font-extrabold">
-                      <span>: Rp</span>
-                      <span className="w-24 text-right">{jumlahGajiVal.toLocaleString('id-ID')}</span>
+                {/* 4. Bottom Block: Tulisan Nominal (Terbilang) & Jumlah Gaji (THP) */}
+                <div className="bottom-wrap grid grid-cols-2 items-stretch">
+                  <div className="terbilang-box py-2.5 px-4 flex flex-col justify-center bg-white/55">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-slate-500">
+                      Terbilang
+                    </span>
+                    <span className="text-[11px] font-semibold italic text-slate-900 leading-snug mt-0.5">
+                      {toTerbilang(jumlahGajiVal)}
+                    </span>
+                  </div>
+                  <div className="thp-box border-l-[1.5px] border-slate-900 py-2.5 px-4 flex items-center justify-between font-black text-sm bg-emerald-50/65 text-emerald-950">
+                    <span className="uppercase tracking-wider text-xs">Jumlah Gaji (THP)</span>
+                    <span className="font-mono tabular-nums font-extrabold text-[15px]">
+                      Rp {jumlahGajiVal.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 5. Blok Tanda Tangan Direktur Utama PT. FAWWAZ RESKI PERWIRA */}
+                <div className="slip-sig-wrap border-t-[1.5px] border-slate-900 px-5 pt-3 pb-2.5 flex justify-end bg-transparent">
+                  <div className="slip-sig-box text-center min-w-[230px]">
+                    <div className="slip-sig-role text-[11px] font-extrabold text-slate-900 leading-snug">
+                      PT. FAWWAZ RESKI PERWIRA
+                    </div>
+                    <div className="slip-sig-gap h-16" />
+                    <div className="slip-sig-name text-xs font-black underline underline-offset-4 text-slate-900">
+                      Alam AS Simpuang Ago, S.Sos
                     </div>
                   </div>
+                </div>
+
+                {/* 6. Official Physical Printout Note */}
+                <div className="slip-note-bar border-t border-dashed border-slate-400 px-4 py-2 bg-slate-50/50 text-[10px] italic text-slate-600 leading-relaxed">
+                  Catatan: Untuk salinan fisik (printout) slip gaji resmi yang telah dilengkapi tanda tangan dan stempel perusahaan, silakan berkoordinasi secara langsung dengan Staf Administrasi (Admin Staff).
+                </div>
                 </div>
               </div>
             ) : (
@@ -581,6 +638,9 @@ const PrintSlipModal: React.FC<{
                     <div className="p-3 space-y-1.5">
                       <div className="flex justify-between"><span>Upah Pokok</span><span className="font-mono">Rp {upahVal.toLocaleString('id-ID')}</span></div>
                       <div className="flex justify-between"><span>Lembur</span><span className="font-mono">Rp {lemburVal.toLocaleString('id-ID')}</span></div>
+                      {pesangonVal > 0 && (
+                        <div className="flex justify-between"><span>Pesangon {periodMonthName}</span><span className="font-mono">Rp {pesangonVal.toLocaleString('id-ID')}</span></div>
+                      )}
                       <div className="flex justify-between font-bold border-t pt-1.5"><span>Total Pendapatan</span><span className="font-mono">Rp {totalPendapatanVal.toLocaleString('id-ID')}</span></div>
                     </div>
                   </div>
@@ -590,6 +650,11 @@ const PrintSlipModal: React.FC<{
                     <div className="p-3 space-y-1.5">
                       <div className="flex justify-between"><span>BPJS TK 3%</span><span className="font-mono">Rp {bpjsTkVal.toLocaleString('id-ID')}</span></div>
                       <div className="flex justify-between"><span>BPJS Kesehatan 1%</span><span className="font-mono">Rp {bpjsKesVal.toLocaleString('id-ID')}</span></div>
+                      {(slip.otherDeductions || []).map((od, odIdx) => (
+                        od.amount > 0 ? (
+                          <div key={odIdx} className="flex justify-between"><span>{od.name}</span><span className="font-mono">Rp {Number(od.amount).toLocaleString('id-ID')}</span></div>
+                        ) : null
+                      ))}
                       {lateVal > 0 && (
                         <div className="flex justify-between"><span>Denda Keterlambatan</span><span className="font-mono">Rp {lateVal.toLocaleString('id-ID')}</span></div>
                       )}
@@ -906,7 +971,10 @@ export const HrmPayrollPage: React.FC = () => {
   const [selectedSummaryPeriodId, setSelectedSummaryPeriodId] = useState<string>('');
   const [arrearsRecap, setArrearsRecap] = useState<ArrearsRecapResponse | null>(null);
 
-  const allUsers = useMemo(() => hrmService.getUsers().filter((u) => u.isActive && u.roleName !== 'superadmin'), []);
+  const allUsers = useMemo(
+    () => hrmService.getUsers().filter((u) => u.isActive && u.roleName !== 'superadmin' && isOfficialFrEmployee(u)),
+    []
+  );
   const divisions = useMemo(() => hrmService.getDivisions(), []);
 
   // Slips Tab filters
@@ -998,7 +1066,14 @@ export const HrmPayrollPage: React.FC = () => {
           mealAllowance: Number(s.meal_allowance || 0),
           housingAllowance: 0,
           healthAllowance: 0,
-          otherAllowances: Array.isArray(s.other_allowances) ? s.other_allowances : [],
+          otherAllowances: (() => {
+            const arr = Array.isArray(s.other_allowances) ? [...s.other_allowances] : [];
+            const pes = Number(s.pesangon_amount || 0);
+            if (pes > 0 && !arr.some((a: any) => String(a?.name || '').toLowerCase().includes('pesangon'))) {
+              arr.unshift({ name: s.pesangon_label || 'Pesangon', amount: pes });
+            }
+            return arr;
+          })(),
           overtimePay: Number(s.total_overtime_pay || 0),
           overtimeHours: 0,
           grossIncome: Number(s.gross_income || 0),
@@ -1007,7 +1082,9 @@ export const HrmPayrollPage: React.FC = () => {
           bpjsKesehatan: Number(s.bpjs_kesehatan_deduction || 0),
           bpjsKetenagakerjaan: Number(s.bpjs_ketenagakerjaan_deduction || 0),
           pph21: 0,
-          otherDeductions: [],
+          otherDeductions: Number(s.bpjs_kesehatan_keluarga_deduction || 0) > 0
+            ? [{ name: 'BPJS Kesehatan Keluarga', amount: Number(s.bpjs_kesehatan_keluarga_deduction) }]
+            : [],
           totalDeductions: Number(s.total_deductions || 0),
           netSalary: Number(s.net_salary || 0),
           workingDays: 22,
@@ -1409,22 +1486,35 @@ export const HrmPayrollPage: React.FC = () => {
       }
     }
 
-    // Hitung lembur disetujui bulan berjalan (0 untuk Karyawan Tetap)
-    for (const o of liveMonthOvertimes) {
-      const st = String(o.status || '').toLowerCase();
-      if (st !== 'approved' && !o.assignedByAdmin && !o.isManualAdmin) continue;
-      const grp = resolveFrpGroup({
-        nip: o.userNip || o.user_nip,
-        fullName: o.userName || o.user_name,
-        divisionName: o.division_name || o.divisionName,
-      });
-      if (grp === 'KARYAWAN TETAP') continue;
-      map[grp].otHours += Number(o.approvedHours ?? o.approved_hours ?? o.durationHours ?? o.duration_hours ?? 0);
-      map[grp].otPay += Number(o.compensation_amount ?? o.compensationAmount ?? o.total_pay ?? o.totalPay ?? 0);
+    // Hitung lembur dibayarkan pada periode gaji N (bersumber dari N-1 via arrearsRecap bila tersedia)
+    if (arrearsRecap?.employees && arrearsRecap.employees.length > 0) {
+      for (const e of arrearsRecap.employees) {
+        const grp = resolveFrpGroup({
+          nip: e.nip,
+          fullName: e.fullName,
+          divisionName: e.divisionName,
+        });
+        if (grp === 'KARYAWAN TETAP') continue;
+        map[grp].otHours += Number(e.rawApprovedHours || 0);
+        map[grp].otPay += Number(e.calculatedPay || 0);
+      }
+    } else {
+      for (const o of liveMonthOvertimes) {
+        const st = String(o.status || '').toLowerCase();
+        if (st !== 'approved' && !o.assignedByAdmin && !o.isManualAdmin) continue;
+        const grp = resolveFrpGroup({
+          nip: o.userNip || o.user_nip,
+          fullName: o.userName || o.user_name,
+          divisionName: o.division_name || o.divisionName,
+        });
+        if (grp === 'KARYAWAN TETAP') continue;
+        map[grp].otHours += Number(o.approvedHours ?? o.approved_hours ?? o.durationHours ?? o.duration_hours ?? 0);
+        map[grp].otPay += Number(o.compensation_amount ?? o.compensationAmount ?? o.total_pay ?? o.totalPay ?? 0);
+      }
     }
 
     return map;
-  }, [analytics.groupBreakdown, liveMonthAttendances, liveMonthOvertimes]);
+  }, [analytics.groupBreakdown, liveMonthAttendances, liveMonthOvertimes, arrearsRecap]);
 
   const refresh = useCallback(() => {
     setSettingsForm(hrmService.getPayrollSettings());
@@ -2346,21 +2436,33 @@ export const HrmPayrollPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <span>Menampilkan <strong>{filteredSlips.length}</strong> slip gaji</span>
             {filteredSlips.length > 0 && (
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3.5">
                 <span>
-                  Gaji Pokok:{' '}
+                  Upah Pokok:{' '}
                   <strong className="text-foreground font-mono">
                     {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.baseSalary || 0), 0))}
                   </strong>
                 </span>
                 <span>
-                  Lembur (N-1):{' '}
+                  Pesangon:{' '}
+                  <strong className="text-sky-700 dark:text-sky-400 font-mono">
+                    {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.otherAllowances?.[0]?.amount || 0), 0))}
+                  </strong>
+                </span>
+                <span>
+                  Lembur:{' '}
                   <strong className="text-amber-700 dark:text-amber-400 font-mono">
                     {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.overtimePay || 0), 0))}
                   </strong>
                 </span>
                 <span>
-                  Total Netto:{' '}
+                  Potongan:{' '}
+                  <strong className="text-rose-700 dark:text-rose-400 font-mono">
+                    {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.totalDeductions || 0), 0))}
+                  </strong>
+                </span>
+                <span>
+                  Total THP:{' '}
                   <strong className="text-emerald-700 dark:text-emerald-400 font-mono">
                     {fmtRp(filteredSlips.reduce((sum, s) => sum + Number(s.netSalary || 0), 0))}
                   </strong>
@@ -2390,11 +2492,12 @@ export const HrmPayrollPage: React.FC = () => {
                       <TableHead className="text-xs font-bold text-foreground">Karyawan</TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Kelompok</TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Divisi</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Gaji Pokok</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Lembur (N-1)</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Upah Pokok</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right text-sky-700">Pesangon</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Lembur</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-right">Potongan</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-right text-emerald-700">
-                        Gaji Netto
+                        Gaji Bersih (THP)
                       </TableHead>
                       <TableHead className="text-xs font-bold text-foreground">Status</TableHead>
                       <TableHead className="text-xs font-bold text-foreground text-center">Akses PWA</TableHead>
@@ -2427,6 +2530,15 @@ export const HrmPayrollPage: React.FC = () => {
                           {fmtRp(slip.baseSalary)}
                         </TableCell>
                         <TableCell className="text-xs text-right font-mono">
+                          {Number(slip.otherAllowances?.[0]?.amount || 0) > 0 ? (
+                            <span className="font-semibold text-sky-700 dark:text-sky-400">
+                              {fmtRp(Number(slip.otherAllowances?.[0]?.amount || 0))}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-right font-mono">
                           {slipGroup === 'KARYAWAN TETAP' ? (
                             <span className="text-muted-foreground text-[11px]">-</span>
                           ) : Number(slip.overtimePay || 0) > 0 ? (
@@ -2446,6 +2558,11 @@ export const HrmPayrollPage: React.FC = () => {
                         </TableCell>
                         <TableCell className="text-xs text-right font-mono text-red-600">
                           <div>{fmtRp(slip.totalDeductions)}</div>
+                          {Number(slip.otherDeductions?.[0]?.amount || 0) > 0 && (
+                            <span className="block text-[10px] text-rose-700 dark:text-rose-400">
+                              +BPJS Kel: {fmtRp(Number(slip.otherDeductions?.[0]?.amount || 0))}
+                            </span>
+                          )}
                           {Number(slip.lateDeduction || 0) > 0 && (
                             <span className="block text-[10px] text-amber-700 dark:text-amber-400">
                               Telat: {fmtRp(slip.lateDeduction)}
@@ -3187,7 +3304,7 @@ export const HrmPayrollPage: React.FC = () => {
                         {/* Live Real-Time Metrics Grid */}
                         <div className="grid grid-cols-2 gap-2 pt-2 border-t border-border/50 text-[10.5px]">
                           <div className="bg-card/80 rounded-lg px-2 py-1.5 border border-border/50">
-                            <span className="text-muted-foreground block">Hadir Real-Time</span>
+                            <span className="text-muted-foreground block">Hadir ({activePeriodYm})</span>
                             <span className="font-mono font-bold text-foreground">{stat.totalHadir} HK</span>
                           </div>
                           <div className="bg-card/80 rounded-lg px-2 py-1.5 border border-border/50">
@@ -3200,7 +3317,7 @@ export const HrmPayrollPage: React.FC = () => {
                               </>
                             ) : (
                               <>
-                                <span className="text-muted-foreground block">Lembur ({stat.otHours.toFixed(1)}j)</span>
+                                <span className="text-muted-foreground block">Lembur {arrearsRecap?.sourceOvertimeMonth ? `(${arrearsRecap.sourceOvertimeMonth})` : ''} • {stat.otHours.toFixed(1)}j</span>
                                 <span className="font-mono font-bold text-sky-700 dark:text-sky-400">
                                   {fmtRp(stat.otPay)}
                                 </span>

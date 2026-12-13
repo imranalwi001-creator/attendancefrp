@@ -55,17 +55,25 @@ export const HrmShiftManagementTab: React.FC = () => {
 
   const loadData = async () => {
     setIsLoading(true);
-    setShifts(hrmService.getShifts());
-    setUsers(hrmService.getUsers());
-    setDivisions(hrmService.getDivisions());
-    setShiftSwaps(hrmService.getShiftSwaps());
+    const localShifts = hrmService.getShifts();
+    const localUsers = hrmService.getUsers();
+    const localDivisions = hrmService.getDivisions();
+    setShifts(Array.isArray(localShifts) ? localShifts : []);
+    setUsers(Array.isArray(localUsers) ? localUsers : []);
+    setDivisions(Array.isArray(localDivisions) ? localDivisions : []);
 
     try {
-      await hrmService.syncWithBackend(true);
-      setShifts(hrmService.getShifts());
-      setUsers(hrmService.getUsers());
-      setDivisions(hrmService.getDivisions());
-      setShiftSwaps(hrmService.getShiftSwaps());
+      const [, swapsRes] = await Promise.all([
+        hrmService.syncWithBackend(true).catch(() => null),
+        hrmService.getShiftSwaps().catch(() => []),
+      ]);
+      const syncedShifts = hrmService.getShifts();
+      const syncedUsers = hrmService.getUsers();
+      const syncedDivisions = hrmService.getDivisions();
+      setShifts(Array.isArray(syncedShifts) ? syncedShifts : []);
+      setUsers(Array.isArray(syncedUsers) ? syncedUsers : []);
+      setDivisions(Array.isArray(syncedDivisions) ? syncedDivisions : []);
+      setShiftSwaps(Array.isArray(swapsRes) ? swapsRes : []);
     } catch (_) {
     } finally {
       setIsLoading(false);

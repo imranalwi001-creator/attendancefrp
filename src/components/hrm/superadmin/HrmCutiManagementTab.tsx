@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { hrmService } from '@/services/hrmService';
 import { api } from '@/services/apiClient';
+import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { LeaveRequest, LeaveStatus, UserProfile } from '@/types/hrm';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -23,6 +24,8 @@ import {
   Plus,
   ArrowRight,
   Users,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { HrmManualLeaveModal } from '@/components/hrm/superadmin/HrmManualLeaveModal';
 import { HrmEmployeeLeaveCorrectionModal } from '@/components/hrm/HrmEmployeeLeaveCorrectionModal';
@@ -33,6 +36,9 @@ import {
 } from '@/components/hrm/superadmin/HrmLeaveExecutiveRecapTab';
 
 export const HrmCutiManagementTab: React.FC = () => {
+  const { user: currentUser, role: currentRole } = useHrmAuth();
+  const isSuperadminOrAdmin = ['superadmin', 'admin', 'hrd'].some((r) => (currentRole || '').toLowerCase().includes(r));
+
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [divisions, setDivisions] = useState<any[]>([]);
@@ -61,6 +67,100 @@ export const HrmCutiManagementTab: React.FC = () => {
 
   // Leave Quota Correction Modal State
   const [leaveCorrectionOpen, setLeaveCorrectionOpen] = useState(false);
+
+  // Superadmin Edit Leave Modal State
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editingLeave, setEditingLeave] = useState<LeaveRequest | null>(null);
+  const [editLeaveType, setEditLeaveType] = useState<string>('cuti_tahunan');
+  const [editStartDate, setEditStartDate] = useState<string>('');
+  const [editEndDate, setEditEndDate] = useState<string>('');
+  const [editReason, setEditReason] = useState<string>('');
+  const [editStatus, setEditStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+
+  const computedEditDays = useMemo(() => {
+    if (!editStartDate || !editEndDate) return 1;
+    const s = new Date(`${editStartDate}T00:00:00Z`).getTime();
+    const e = new Date(`${editEndDate}T00:00:00Z`).getTime();
+    if (isNaN(s) || isNaN(e) || e < s) return 1;
+    return Math.round((e - s) / 86400000) + 1;
+  }, [editStartDate, editEndDate]);
+
+  const handleOpenEdit = (l: LeaveRequest) => {
+    setEditingLeave(l);
+    setEditLeaveType(l.leaveType || 'cuti_tahunan');
+    setEditStartDate(String(l.startDate || '').slice(0, 10));
+    setEditEndDate(String(l.endDate || l.startDate || '').slice(0, 10));
+    setEditReason(l.reason || '');
+    setEditStatus((['pending', 'approved', 'rejected'].includes(l.status) ? l.status : 'pending') as 'pending' | 'approved' | 'rejected');
+    setEditNotes((l as any).approvalNotes || '');
+    setEditModalOpen(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingLeave) return;
+    if (!editStartDate || !editEndDate) {
+      toast.error('Tanggal mulai dan selesai wajib diisi');
+      return;
+    }
+    if (editEndDate < editStartDate) {
+      toast.error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai');
+      return;
+    }
+    if (!editReason.trim()) {
+      toast.error('Alasan / keterangan cuti wajib diisi');
+      return;
+    }
+    setIsSavingEdit(true);
+    try {
+      const res: any = await api.put(`/leaves/${editingLeave.id}`, {
+        leaveType: editLeaveType,
+        startDate: editStartDate,
+        endDate: editEndDate,
+        totalDays: computedEditDays,
+        reason: editReason.trim(),
+        status: editStatus,
+        approvalNotes: editNotes.trim(),
+        editedBy: currentUser?.fullName || 'Superadmin',
+      });
+      if (res?.success) {
+        toast.success(res.message || 'Pengajuan cuti berhasil diperbarui!');
+        setEditModalOpen(false);
+        setEditingLeave(null);
+        await loadData(true);
+        window.dispatchEvent(new Event('hrm_leaves_updated'));
+        window.dispatchEvent(new Event('hrm_attendance_updated'));
+        window.dispatchEvent(new Event('hrm_data_updated'));
+      } else {
+        toast.error(res?.error || 'Gagal menyimpan perubahan cuti');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Gagal menghubungi server');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleDeleteLeave = async (l: LeaveRequest) => {
+    if (!window.confirm(`Hapus permanen pengajuan cuti/izin milik ${l.userName} (${l.startDate} s/d ${l.endDate})? Kuota cuti akan otomatis dikembalikan.`)) {
+      return;
+    }
+    try {
+      const res: any = await api.delete(`/leaves/${l.id}`);
+      if (res?.success) {
+        toast.success('Pengajuan cuti berhasil dihapus dan kuota telah disinkronkan.');
+        await loadData(true);
+        window.dispatchEvent(new Event('hrm_leaves_updated'));
+        window.dispatchEvent(new Event('hrm_attendance_updated'));
+        window.dispatchEvent(new Event('hrm_data_updated'));
+      } else {
+        toast.error(res?.error || 'Gagal menghapus pengajuan cuti');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Gagal menghubungi server');
+    }
+  };
 
   const fetchQuotaRecap = useCallback(async () => {
     try {
@@ -624,27 +724,54 @@ export const HrmCutiManagementTab: React.FC = () => {
                             {getStatusBadge(l.status)}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
-                            {l.status === 'pending' ? (
-                              <div className="flex items-center justify-end gap-1.5">
-                                <Button
-                                  size="sm"
-                                  onClick={() => handleOpenAction(l, 'approve')}
-                                  className="h-7 text-[11px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-2"
-                                >
-                                  Setujui
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => handleOpenAction(l, 'reject')}
-                                  className="h-7 text-[11px] rounded-lg border-rose-300 text-rose-600 hover:bg-rose-50 px-2"
-                                >
-                                  Tolak
-                                </Button>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">Telah Diproses</span>
-                            )}
+                            <div className="flex items-center justify-end gap-1.5">
+                              {l.status === 'pending' && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    onClick={() => handleOpenAction(l, 'approve')}
+                                    className="h-7 text-[11px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-2"
+                                  >
+                                    Setujui
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleOpenAction(l, 'reject')}
+                                    className="h-7 text-[11px] rounded-lg border-rose-300 text-rose-600 hover:bg-rose-50 px-2"
+                                  >
+                                    Tolak
+                                  </Button>
+                                </>
+                              )}
+                              {isSuperadminOrAdmin ? (
+                                <>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleOpenEdit(l)}
+                                    className="h-7 text-[11px] rounded-lg border-sky-300 text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950/40 px-2 gap-1 font-semibold"
+                                    title="Edit Pengajuan Cuti / Izin"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Edit
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleDeleteLeave(l)}
+                                    className="h-7 w-7 p-0 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    title="Hapus Pengajuan Cuti"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                </>
+                              ) : (
+                                l.status !== 'pending' && (
+                                  <span className="text-[11px] text-muted-foreground">Telah Diproses</span>
+                                )
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -818,6 +945,123 @@ export const HrmCutiManagementTab: React.FC = () => {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Modal Edit Pengajuan Cuti / Izin (Superadmin) */}
+      <Dialog open={editModalOpen} onOpenChange={setEditModalOpen}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold flex items-center gap-2">
+              <Pencil className="w-4 h-4 text-sky-600" />
+              Edit Pengajuan Cuti / Izin (Superadmin)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Perubahan tanggal, jenis, atau status akan otomatis menyinkronkan kuota cuti dan presensi karyawan di PostgreSQL.
+            </DialogDescription>
+          </DialogHeader>
+
+          {editingLeave && (
+            <div className="space-y-3.5 py-1 text-xs">
+              <div className="p-2.5 rounded-xl bg-muted/50 border border-border flex items-center justify-between">
+                <div>
+                  <p className="font-bold text-foreground">{editingLeave.userName}</p>
+                  <p className="text-[10.5px] font-mono text-muted-foreground">
+                    {editingLeave.userNip} • {editingLeave.divisionName || '-'}
+                  </p>
+                </div>
+                <Badge variant="outline" className="font-mono text-[10px] font-bold">
+                  {computedEditDays} Hari
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground">Jenis Cuti / Izin</label>
+                  <Select value={editLeaveType} onValueChange={setEditLeaveType}>
+                    <SelectTrigger className="h-9 text-xs rounded-xl">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="cuti_tahunan">Cuti Tahunan</SelectItem>
+                      <SelectItem value="sakit">Sakit (Surat Dokter)</SelectItem>
+                      <SelectItem value="izin_pribadi">Izin Pribadi</SelectItem>
+                      <SelectItem value="dinas_luar">Dinas Luar</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground">Status Pengajuan</label>
+                  <Select value={editStatus} onValueChange={(v) => setEditStatus(v as 'pending' | 'approved' | 'rejected')}>
+                    <SelectTrigger className="h-9 text-xs rounded-xl">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pending">Pending (Menunggu)</SelectItem>
+                      <SelectItem value="approved">Disetujui (Approved)</SelectItem>
+                      <SelectItem value="rejected">Ditolak (Rejected)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground">Tanggal Mulai</label>
+                  <Input
+                    type="date"
+                    value={editStartDate}
+                    onChange={(e) => setEditStartDate(e.target.value)}
+                    className="h-9 text-xs rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground">Tanggal Selesai</label>
+                  <Input
+                    type="date"
+                    value={editEndDate}
+                    onChange={(e) => setEditEndDate(e.target.value)}
+                    className="h-9 text-xs rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-muted-foreground">Alasan / Keterangan</label>
+                <Input
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="Alasan cuti/izin..."
+                  className="h-9 text-xs rounded-xl"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-muted-foreground">Catatan Superadmin (Opsional)</label>
+                <Input
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Catatan revisi atau persetujuan..."
+                  className="h-9 text-xs rounded-xl"
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setEditModalOpen(false)} className="rounded-xl text-xs">
+              Batal
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSaveEdit}
+              disabled={isSavingEdit}
+              className="rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white"
+            >
+              {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Modal Input Cuti / Izin Manual Superadmin */}
       <HrmManualLeaveModal

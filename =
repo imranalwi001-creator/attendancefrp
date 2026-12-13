@@ -1,3 +1,5 @@
+/hrm-backend: /home/ubuntu/attendancefrp/server/public->/app/public /home/ubuntu/attendancefrp/server/src->/app/src 
+/hrm-frontend: 
 --
 (1 row)
 
