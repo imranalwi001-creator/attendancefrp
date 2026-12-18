@@ -1,9 +1,12 @@
-const fs = require('fs');
-const fsp = fs.promises;
-const path = require('path');
-const { execFile } = require('child_process');
-const { promisify } = require('util');
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 
+const fsp = fs.promises;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const execFileAsync = promisify(execFile);
 
 const BACKUP_DIR = fs.existsSync('/app/backups')
@@ -409,7 +412,7 @@ function startDailyBackupScheduler(pool) {
   schedulerTimer = setInterval(tick, 15 * 60 * 1000);
 }
 
-module.exports = {
+export default {
   BACKUP_DIR,
   getMaintenanceSettings,
   saveMaintenanceSettings,
