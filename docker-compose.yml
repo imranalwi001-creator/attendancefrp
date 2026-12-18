@@ -64,6 +64,7 @@ services:
     volumes:
       - ./server/src:/app/src
       - ./server/public:/app/public
+      - ./backups:/app/backups
     depends_on:
       hrm-database:
         condition: service_healthy

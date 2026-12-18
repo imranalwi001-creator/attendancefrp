@@ -27,6 +27,8 @@ supabase/snippets
 # Sensitive credential text notes
 database*.txt
 dump_*.sql
+backups/
+*.dump
 
 # Flutter mobile artifacts
 mobile/build/

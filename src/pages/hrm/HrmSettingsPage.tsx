@@ -65,7 +65,9 @@ import {
   CalendarCheck,
   RotateCw,
   Layers,
+  Database,
 } from 'lucide-react';
+import { HrmBackupMaintenanceTab } from '@/components/hrm/superadmin/HrmBackupMaintenanceTab';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -687,6 +689,7 @@ export const HrmSettingsPage: React.FC = () => {
     { id: 'lembur', label: 'Lembur & Tanggal Merah', icon: Zap },
     { id: 'kedisiplinan', label: 'Kedisiplinan & Potongan', icon: AlertTriangle },
     { id: 'periode_tutup_buku', label: 'Periode & Tutup Buku', icon: CalendarDays },
+    { id: 'backup_maintenance', label: 'Backup & Maintenance', icon: Database },
   ];
 
   return (
@@ -2189,6 +2192,8 @@ export const HrmSettingsPage: React.FC = () => {
       )}
 
       {/* ═══ TAB: PERIODE OPERASIONAL & TUTUP BUKU AKHIR TAHUN ═══════════════════ */}
+      {activeTab === 'backup_maintenance' && <HrmBackupMaintenanceTab />}
+
       {activeTab === 'periode_tutup_buku' && (
         <div className="space-y-6">
           {fiscalMessage && (

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import defaultLogo from '@/assets/logo.png';
 import { hrmService } from '@/services/hrmService';
+import { api } from '@/services/apiClient';
 import { isLeadershipSpecialFieldOfficer } from '@/types/hrm';
 import { cn } from '@/lib/utils';
 import {
@@ -164,6 +165,47 @@ export const HrmLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       window.removeEventListener('hrm_data_updated', refreshNotifications);
     };
   }, [user?.id, currentRole]);
+
+  const [maintenanceState, setMaintenanceState] = useState<{ active: boolean; message: string }>({
+    active: false,
+    message: '',
+  });
+
+  useEffect(() => {
+    let mounted = true;
+    const checkMaint = async () => {
+      try {
+        const res = await api.get<{ success: boolean; maintenanceMode: boolean; maintenanceMessage: string }>('/system/maintenance-status');
+        if (mounted && res?.success) {
+          setMaintenanceState({
+            active: Boolean(res.maintenanceMode),
+            message: res.maintenanceMessage || 'Sistem sedang dalam pemeliharaan terjadwal.',
+          });
+        }
+      } catch (_) {}
+    };
+    checkMaint();
+    const timer = setInterval(checkMaint, 60 * 1000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const isSuperAdminRole = currentRole === 'superadmin' || currentRole.includes('superadmin');
+  if (maintenanceState.active && !isSuperAdminRole) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border border-amber-500/40 bg-card p-6 text-center shadow-lg space-y-3">
+          <div className="w-12 h-12 mx-auto rounded-full bg-amber-500/10 text-amber-600 flex items-center justify-center">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-bold text-foreground">Sistem Sedang Maintenance</h2>
+          <p className="text-xs text-muted-foreground leading-relaxed">{maintenanceState.message}</p>
+        </div>
+      </div>
+    );
+  }
 
   // Sinkronisasi Sempurna: Tampilan browser HP wajib sama persis 100% dengan tampilan PWA (Lampiran 1 & 2).
   // Hapus layout shell web (header ganda, bottom nav ganda, install banner) saat membuka presensi atau dashboard di mobile browser.
@@ -897,6 +939,12 @@ export const HrmLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
         {/* Page Content Body */}
         <div className="flex-1 p-3 sm:p-5 lg:p-8 pb-24 md:pb-8 w-full max-w-full min-w-0 overflow-x-hidden">
+          {maintenanceState.active && isSuperAdminRole && (
+            <div className="mb-4 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-medium flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Mode Maintenance sedang AKTIF — hanya Superadmin yang dapat mengakses dashboard.</span>
+            </div>
+          )}
           {children}
         </div>
       </main>

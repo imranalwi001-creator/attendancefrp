@@ -22,6 +22,7 @@ import {
   ensureMonthRosterContinuity,
   shiftYearMonth,
 } from './rosterContinuityEngine.js';
+import systemMaintenance from './systemMaintenance.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -19908,6 +19909,105 @@ app.post('/api/admin/reports/send-shift-checkpoint', async (req, res) => {
   }
 });
 
+// ══════════════════════════════════════════════════════════════════════════════
+// SUPERADMIN BACKUP OTOMATIS, RESTORE & SYSTEM MAINTENANCE
+// ══════════════════════════════════════════════════════════════════════════════
+app.get('/api/system/maintenance-status', async (req, res) => {
+  try {
+    const settings = await systemMaintenance.getMaintenanceSettings(pool);
+    res.json({
+      success: true,
+      maintenanceMode: settings.maintenanceMode,
+      maintenanceMessage: settings.maintenanceMessage,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/superadmin/maintenance/overview', async (req, res) => {
+  try {
+    const data = await systemMaintenance.getDatabaseHealthOverview(pool);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.put('/api/superadmin/maintenance/settings', async (req, res) => {
+  try {
+    const settings = await systemMaintenance.saveMaintenanceSettings(pool, req.body || {});
+    res.json({ success: true, data: settings });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/superadmin/maintenance/backup', async (req, res) => {
+  try {
+    const trigger = req.body?.trigger === 'auto' ? 'auto' : 'manual';
+    const result = await systemMaintenance.createDatabaseBackup(pool, trigger);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    console.error('[Maintenance Backup Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/superadmin/maintenance/backups/:filename/download', async (req, res) => {
+  try {
+    const { base, resolved } = systemMaintenance.getSafeBackupPath(req.params.filename);
+    res.download(resolved, base);
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/superadmin/maintenance/restore', express.json({ limit: '100mb' }), async (req, res) => {
+  try {
+    const { filename, base64Data } = req.body || {};
+    let result;
+    if (base64Data) {
+      result = await systemMaintenance.restoreDatabaseFromBase64(pool, { filename, base64Data });
+    } else if (filename) {
+      result = await systemMaintenance.restoreDatabaseFromFile(pool, filename);
+    } else {
+      return res.status(400).json({ success: false, error: 'Pilih file backup atau unggah file .dump/.sql' });
+    }
+    res.json({ success: true, data: result });
+  } catch (err) {
+    console.error('[Maintenance Restore Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/superadmin/maintenance/backups/:filename', async (req, res) => {
+  try {
+    const result = await systemMaintenance.deleteBackupFile(req.params.filename);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/superadmin/maintenance/vacuum', async (req, res) => {
+  try {
+    const result = await systemMaintenance.runDatabaseVacuum(pool);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/superadmin/maintenance/cleanup-photos', async (req, res) => {
+  try {
+    await enforceEphemeralPhotoRetention();
+    res.json({ success: true, data: { cleanedAt: new Date().toISOString() } });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // Start Server
 async function start() {
   try {
@@ -19950,6 +20050,9 @@ async function start() {
     // Jalankan scheduler laporan berkala shift 83 SDM ke Superadmin setiap 1 menit (09:30, 17:30, 00:30 WITA)
     setInterval(checkAndSendScheduledShiftReports, 60 * 1000);
     checkAndSendScheduledShiftReports().catch(() => {});
+
+    // Jalankan scheduler backup database otomatis harian (WITA)
+    systemMaintenance.startDailyBackupScheduler(pool);
 
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`[HRM-Backend] Server running on port ${PORT}`);
