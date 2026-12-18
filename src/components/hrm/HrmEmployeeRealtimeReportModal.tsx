@@ -904,12 +904,12 @@ export const HrmEmployeeRealtimeReportModal: React.FC<Props> = ({
       // PRIORITAS 2: Cuti / Izin / Sakit Resmi yang Disetujui dari hrm_leave_requests
       else if (activeLeave) {
         const lType = String(activeLeave.leaveType || activeLeave.leave_type || 'cuti').toLowerCase();
-        if (lType.includes('sakit')) {
+        if (lType.includes('sakit') || lType.includes('sick')) {
           absenMasuk = 'SAKIT';
           absenPulang = 'SAKIT';
           ket = 'SAKIT';
           uraianPekerjaan = activeLeave.reason || 'Izin Sakit (Surat Dokter)';
-        } else if (lType.includes('izin') || lType.includes('emergency')) {
+        } else if (lType.includes('izin') || lType.includes('emergency') || lType.includes('permission') || lType.includes('unpaid') || lType.includes('dinas')) {
           absenMasuk = 'IZIN';
           absenPulang = 'IZIN';
           ket = 'IZIN';

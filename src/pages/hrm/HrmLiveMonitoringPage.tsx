@@ -1331,9 +1331,9 @@ export const HrmLiveMonitoringPage: React.FC = () => {
       let absentSubtype: 'pending_shift' | 'in_progress' | 'mangkir' | 'off' | 'cuti' | 'sakit' | 'izin' | 'unregistered' = 'in_progress';
       if (activeLeave || isLeaveRecord) {
         const leaveTypeStr = String(activeLeave?.type || (activeLeave as any)?.leaveType || (activeLeave as any)?.leave_type || att?.status || 'cuti').toLowerCase();
-        if (leaveTypeStr.includes('sakit')) {
+        if (leaveTypeStr.includes('sakit') || leaveTypeStr.includes('sick')) {
           absentSubtype = 'sakit';
-        } else if (leaveTypeStr.includes('izin') || leaveTypeStr.includes('emergency')) {
+        } else if (leaveTypeStr.includes('izin') || leaveTypeStr.includes('emergency') || leaveTypeStr.includes('permission') || leaveTypeStr.includes('unpaid') || leaveTypeStr.includes('dinas')) {
           absentSubtype = 'izin';
         } else {
           absentSubtype = 'cuti';

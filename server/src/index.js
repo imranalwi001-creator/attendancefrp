@@ -15,6 +15,7 @@ import {
   buildPayrollArrearsOvertimeRecap,
   generateBackendPayrollForPeriod,
   buildShipmentCostControlRadar,
+  buildTimesheetAttendanceSummary,
 } from './frpLeaveOvertimeSync.js';
 import {
   rolloverMonthSchedules,
@@ -5601,6 +5602,52 @@ app.put('/api/payroll/slips/:id/status', async (req, res) => {
   }
 });
 
+app.put('/api/payroll/slips/:id/bpjs-keluarga', async (req, res) => {
+  const { id } = req.params;
+  const amount = Math.max(0, Math.round(Number(req.body?.amount || 0)));
+  try {
+    const existingRes = await pool.query('SELECT * FROM hrm_payroll_slips WHERE id = $1 LIMIT 1', [id]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Slip gaji tidak ditemukan' });
+    }
+    const slip = existingRes.rows[0];
+    const baseDed =
+      Number(slip.bpjs_kesehatan_deduction || 0) +
+      Number(slip.bpjs_ketenagakerjaan_deduction || 0) +
+      Number(slip.absence_deduction || 0) +
+      Number(slip.late_deduction || 0);
+    const totalDeductions = baseDed + amount;
+    const grossIncome = Number(slip.gross_income || 0);
+    const netSalary = Math.max(0, grossIncome - totalDeductions);
+
+    const updatedRes = await pool.query(
+      `UPDATE hrm_payroll_slips
+       SET bpjs_kesehatan_keluarga_deduction = $1,
+           total_deductions = $2,
+           net_salary = $3,
+           updated_at = NOW()
+       WHERE id = $4
+       RETURNING *;`,
+      [amount, totalDeductions, netSalary, id]
+    );
+
+    if (slip.period_id) {
+      await pool.query(
+        `UPDATE hrm_payroll_periods
+         SET total_deductions = COALESCE((SELECT SUM(total_deductions) FROM hrm_payroll_slips WHERE period_id = $1), 0),
+             total_net = COALESCE((SELECT SUM(net_salary) FROM hrm_payroll_slips WHERE period_id = $1), 0),
+             updated_at = NOW()
+         WHERE id = $1;`,
+        [slip.period_id]
+      );
+    }
+
+    res.json({ success: true, data: updatedRes.rows[0] });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // ─── Kontrol Akses PWA Karyawan (Aturan PT FRP) ─────────────────────────
 app.put('/api/payroll/slips/:id/publish', async (req, res) => {
   const { id } = req.params;
@@ -8856,7 +8903,11 @@ async function syncLeaveToAttendances(leave) {
     const sDate = new Date(leave.start_date);
     const eDate = new Date(leave.end_date || leave.start_date);
     const lType = String(leave.leave_type || 'cuti').toLowerCase();
-    const attStatus = lType.includes('sakit') ? 'sakit' : (lType.includes('izin') || lType.includes('emergency') ? 'izin' : 'cuti');
+    const attStatus = (lType.includes('sakit') || lType.includes('sick'))
+      ? 'sakit'
+      : (lType.includes('izin') || lType.includes('emergency') || lType.includes('permission') || lType.includes('unpaid') || lType.includes('dinas'))
+      ? 'izin'
+      : 'cuti';
     const noteText = leave.reason || (attStatus === 'cuti' ? 'Cuti Tahunan Disetujui' : (attStatus === 'sakit' ? 'Izin Sakit (Surat Dokter)' : 'Izin Resmi Disetujui'));
 
     for (let dt = new Date(sDate); dt <= eDate; dt.setDate(dt.getDate() + 1)) {
@@ -13069,12 +13120,12 @@ async function generateSmartSubstituteRecommendations(requesterId, swapDate, ori
              r.name as role_code, r.label as role_label,
              COALESCE(sp.hourly_overtime_rate, 23381.79) as hourly_overtime_rate,
              -- Dynamic Real-time Leave Metrics
-             COALESCE((SELECT SUM(l.total_days) FROM hrm_leave_requests l 
-                       WHERE l.user_id = p.id AND l.leave_type = 'cuti_tahunan' AND l.status = 'approved'), 0) as cuti_days,
-             COALESCE((SELECT COUNT(*) FROM hrm_leave_requests l 
-                       WHERE l.user_id = p.id AND l.leave_type = 'izin' AND l.status = 'approved'), 0) as izin_count,
-             COALESCE((SELECT COUNT(*) FROM hrm_leave_requests l 
-                       WHERE l.user_id = p.id AND l.leave_type = 'sakit' AND l.status = 'approved'), 0) as sakit_count,
+             COALESCE((SELECT SUM(l.total_days) FROM hrm_leave_requests l
+                       WHERE l.user_id = p.id AND LOWER(l.leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti') AND l.status = 'approved'), 0) as cuti_days,
+             COALESCE((SELECT COUNT(*) FROM hrm_leave_requests l
+                       WHERE l.user_id = p.id AND LOWER(l.leave_type) IN ('izin', 'permission', 'emergency_leave', 'izin_darurat', 'unpaid_leave', 'dinas') AND l.status = 'approved'), 0) as izin_count,
+             COALESCE((SELECT COUNT(*) FROM hrm_leave_requests l
+                       WHERE l.user_id = p.id AND LOWER(l.leave_type) IN ('sakit', 'sick_leave') AND l.status = 'approved'), 0) as sakit_count,
              -- Dynamic Real-time Overtime Metrics
              COALESCE((SELECT SUM(o.duration_hours) FROM hrm_overtime_records o 
                        WHERE o.user_id = p.id AND o.status = 'approved'), 0) as ot_hours_total,
@@ -14364,6 +14415,18 @@ app.get('/api/payroll/periods', async (req, res) => {
     const result = await pool.query('SELECT * FROM hrm_payroll_periods ORDER BY year DESC, month DESC LIMIT 24');
     res.json({ success: true, data: result.rows });
   } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/timesheet/attendance-summary - Ringkasan Lampiran IV (JML HK, A, SK, I, CT) sinkron dari Lampiran I
+app.get('/api/timesheet/attendance-summary', async (req, res) => {
+  try {
+    const month = String(req.query.month || new Date().toISOString().slice(0, 7));
+    const data = await buildTimesheetAttendanceSummary(pool, month);
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error('[TimesheetAttendanceSummary] Error:', err.message);
     res.status(500).json({ success: false, error: err.message });
   }
 });

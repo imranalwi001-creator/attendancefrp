@@ -3645,9 +3645,10 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
   const clockInDisabledReason = useMemo(() => {
     if (isSimulationAtVenue) return null;
     if (hasActiveLeaveToday) {
-      const typeLabel = activeLeaveToday?.leaveType?.includes('sakit')
+      const ltLower = String(activeLeaveToday?.leaveType || '').toLowerCase();
+      const typeLabel = (ltLower.includes('sakit') || ltLower.includes('sick'))
         ? 'SAKIT'
-        : activeLeaveToday?.leaveType?.includes('izin')
+        : (ltLower.includes('izin') || ltLower.includes('emergency') || ltLower.includes('permission') || ltLower.includes('unpaid') || ltLower.includes('dinas'))
         ? 'IZIN'
         : 'CUTI';
       return `SEDANG ${typeLabel} (DISETUJUI)`;

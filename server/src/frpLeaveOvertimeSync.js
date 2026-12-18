@@ -302,6 +302,31 @@ async function seedOfficialLeaveBaselines(pool) {
 
     await recalculateUserLeaveUsedDays(pool, p.id);
   }
+
+  // Perbaiki status hrm_attendances yang sebelumnya tersinkronisasi sebagai 'cuti' padahal pengajuannya adalah sick_leave / izin / unpaid_leave
+  await pool.query(`
+    UPDATE hrm_attendances a
+    SET status = CASE
+      WHEN LOWER(l.leave_type) LIKE '%sakit%' OR LOWER(l.leave_type) LIKE '%sick%' THEN 'sakit'
+      ELSE 'izin'
+    END,
+    updated_at = NOW()
+    FROM hrm_leave_requests l
+    WHERE a.user_id = l.user_id
+      AND a.attendance_date BETWEEN l.start_date AND l.end_date
+      AND l.status = 'approved'
+      AND a.status = 'cuti'
+      AND (
+        LOWER(l.leave_type) LIKE '%sakit%'
+        OR LOWER(l.leave_type) LIKE '%sick%'
+        OR LOWER(l.leave_type) LIKE '%izin%'
+        OR LOWER(l.leave_type) LIKE '%emergency%'
+        OR LOWER(l.leave_type) LIKE '%permission%'
+        OR LOWER(l.leave_type) LIKE '%unpaid%'
+        OR LOWER(l.leave_type) LIKE '%dinas%'
+      )
+  `).catch((err) => console.warn('[SickLeaveAttendanceFix Note]:', err.message));
+
   return syncedCount;
 }
 
@@ -775,7 +800,7 @@ function getPreviousMonthKey(payrollMonthKey) {
   return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRate, divisionName = '', ots = [], userName = '', userNip = '') {
+function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRate, divisionName = '', ots = [], userName = '', userNip = '', group = '', overtimeLimit = null) {
   const effectiveSalary = Number(baseSalary || 4045050);
   const hourlyRate = overrideRate && overrideRate > 0 ? Math.round(Number(overrideRate)) : Math.round(effectiveSalary / 173);
   const maxRealHours = isDayShift ? 56 : 30;
@@ -784,6 +809,7 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
   const divUpper = String(divisionName || '').toUpperCase();
   const nameLower = String(userName || '').toLowerCase();
   const nipUpper = String(userNip || '').toUpperCase();
+  const isRumahTangga = group === 'RUMAH TANGGA' || divUpper.includes('WISMA') || divUpper.includes('RUMAH TANGGA');
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
   const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
 
@@ -798,15 +824,17 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
       const notes = String(ot.approval_notes || '').toLowerCase();
       const tagInfo = `${desc} ${notes}`;
       const reason = String(ot.reason || '').toLowerCase();
-      const isDayOff = Boolean(
-        ot.is_weekend_holiday ||
-        ot.isWeekendHoliday ||
-        desc.includes('[off]') ||
-        desc.includes('libur roster') ||
-        desc.includes('hari libur') ||
-        reason.includes('[off]') ||
-        reason.includes('libur roster')
-      );
+      const isDayOff = ot._resolvedDayOff !== undefined
+        ? Boolean(ot._resolvedDayOff)
+        : Boolean(
+            ot.is_weekend_holiday ||
+            ot.isWeekendHoliday ||
+            desc.includes('[off]') ||
+            desc.includes('libur roster') ||
+            desc.includes('hari libur') ||
+            reason.includes('[off]') ||
+            reason.includes('libur roster')
+          );
 
       const mult = Number(ot.rate_multiplier || ot.rateMultiplier);
 
@@ -818,6 +846,8 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
       } else if (tagInfo.includes('[m4]') || mult === 4.0) {
         paidHours += h * 4.0;
       } else if (tagInfo.includes('[m2w]') || tagInfo.includes('[m2r]')) {
+        paidHours += h * 2.0;
+      } else if (isRumahTangga) {
         paidHours += h * 2.0;
       } else if (mult === 2.0 && !isDayOff && (desc.includes('kelebihan') || desc.includes('reguler'))) {
         paidHours += h * 2.0;
@@ -880,8 +910,12 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
     paidHours = cappedRealHours * 2;
   }
 
-  const totalPay = Math.round(paidHours * hourlyRate);
-  return { hourlyRate, maxRealHours, cappedRealHours, paidHours, totalPay, totalBreakDeductionHours };
+  const limitNum = overtimeLimit === 30 || overtimeLimit === 56 ? overtimeLimit : null;
+  const isLimitCapped = Boolean(group === 'SHIPMENT' && limitNum && Number(rawHours || 0) > limitNum);
+  const finalCappedRealHours = isLimitCapped && limitNum ? limitNum : cappedRealHours;
+  const finalPaidHours = isLimitCapped && limitNum ? limitNum * 2 : paidHours;
+  const totalPay = Math.round(finalPaidHours * hourlyRate);
+  return { hourlyRate, maxRealHours, cappedRealHours: finalCappedRealHours, paidHours: finalPaidHours, totalPay, totalBreakDeductionHours };
 }
 
 function resolveEffectiveBudgets(targetPayrollMonth, linkedPeriod) {
@@ -931,6 +965,8 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
     SELECT p.id, p.nip, p.email, p.full_name,
            d.name AS division_name, s.name AS shift_name,
            COALESCE(sp.base_salary, 4045050) AS effective_salary,
+           COALESCE(sp.severance_scheme, 'tabungan') AS severance_scheme,
+           p.overtime_real_limit_hours,
            sp.hourly_overtime_rate
     FROM hrm_profiles p
     LEFT JOIN hrm_divisions d ON p.division_id = d.id
@@ -946,6 +982,16 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
     WHERE TO_CHAR(o.date, 'YYYY-MM') = $1
     ORDER BY o.date ASC, p.nip ASC
   `, [sourceOvertimeMonth]);
+
+  const schedRes = await pool.query(`
+    SELECT user_id, TO_CHAR(schedule_date, 'YYYY-MM-DD') AS sched_date, is_off, shift_code
+    FROM hrm_employee_schedules
+    WHERE TO_CHAR(schedule_date, 'YYYY-MM') = $1
+  `, [sourceOvertimeMonth]);
+  const schedByUserDate = new Map();
+  for (const s of schedRes.rows) {
+    schedByUserDate.set(`${s.user_id}|${s.sched_date}`, s);
+  }
 
   const [py, pm] = targetPayrollMonth.split('-').map(Number);
   const periodRes = await pool.query(
@@ -1020,12 +1066,43 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
           dedupedMap.set(compositeKey, r);
         }
       }
-      const approvedOts = Array.from(dedupedMap.values());
+      const approvedOts = Array.from(dedupedMap.values()).map((r) => {
+        const dStr = String(r.date || '').slice(0, 10);
+        const sched = schedByUserDate.get(`${p.id}|${dStr}`);
+        const isSchedOff = Boolean(sched && (sched.is_off || sched.shift_code === 'OFF'));
+        const hasActiveWorkShift = Boolean(sched && !isSchedOff);
+        const desc = String(r.task_description || '').toLowerCase();
+        const reason = String(r.reason || '').toLowerCase();
+        const resolvedOff = hasActiveWorkShift
+          ? false
+          : Boolean(
+              isSchedOff ||
+              r.is_weekend_holiday ||
+              r.isWeekendHoliday ||
+              desc.includes('[off]') ||
+              desc.includes('libur roster') ||
+              desc.includes('hari libur') ||
+              reason.includes('[off]') ||
+              reason.includes('libur roster')
+            );
+        return { ...r, _resolvedDayOff: resolvedOff };
+      });
       const pendingOts = userOts.filter((r) => r.status === 'pending');
 
       const rawApprovedHours = approvedOts.reduce((s, r) => s + Number(r.approved_hours ?? r.duration_hours ?? 0), 0);
       const recordedCompSum = Math.round(approvedOts.reduce((s, r) => s + Number(r.compensation_amount || 0), 0));
-      const calc = calculateFwpOvertimeServer(p.effective_salary, rawApprovedHours, isDayShift, p.hourly_overtime_rate, p.division_name, approvedOts, p.full_name, p.nip);
+      const calc = calculateFwpOvertimeServer(
+        p.effective_salary,
+        rawApprovedHours,
+        isDayShift,
+        p.hourly_overtime_rate,
+        p.division_name,
+        approvedOts,
+        p.full_name,
+        p.nip,
+        group,
+        p.overtime_real_limit_hours ? Number(p.overtime_real_limit_hours) : null
+      );
 
       // Prioritaskan hasil kalkulasi aturan terbaru (calc.totalPay), fallback ke recordedCompSum jika 0
       let finalPay = calc.totalPay > 0 ? calc.totalPay : recordedCompSum;
@@ -1051,6 +1128,7 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
         group,
         isOvertimeEligible: true,
         isDayShift,
+        severanceScheme: p.severance_scheme || 'tabungan',
         baseSalary: Number(p.effective_salary || 4045050),
         hourlyRate: Number(calc.hourlyRate.toFixed(2)),
         spklApprovedCount: approvedOts.length,
@@ -1172,13 +1250,21 @@ async function generateBackendPayrollForPeriod(pool, period) {
   const slipsCreated = [];
   const allLinkedOtIds = [];
 
+  const INDO_MONTHS_SHORT = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const monthName = INDO_MONTHS_SHORT[(Number(period.month) || 1) - 1] || '';
+
   for (const emp of arrears.employees) {
     const isKaryawanTetap = emp.group === 'KARYAWAN TETAP';
     const baseSalary = isKaryawanTetap
       ? workdaysInMonth * KARYAWAN_TETAP_DAILY_RATE
       : (emp.baseSalary || 4045050);
+    // Pesangon (1/12 Upah Pokok) hanya untuk Shipment (cash_with_salary), tidak untuk Rumah Tangga / Karyawan Tetap
+    const pesangonAmount = !isKaryawanTetap && emp.severanceScheme === 'cash_with_salary'
+      ? Math.round(baseSalary / 12)
+      : 0;
+    const pesangonLabel = pesangonAmount > 0 ? `Pesangon ${monthName}`.trim() : 'Pesangon';
     const overtimePay = isKaryawanTetap ? 0 : (emp.calculatedPay || 0);
-    const grossIncome = baseSalary + overtimePay;
+    const grossIncome = baseSalary + pesangonAmount + overtimePay;
 
     const bpjsKes = isKaryawanTetap ? 0 : Math.round(baseSalary * 0.01);
     const bpjsTk = isKaryawanTetap ? 0 : Math.round(baseSalary * 0.03);
@@ -1195,8 +1281,9 @@ async function generateBackendPayrollForPeriod(pool, period) {
       : 0;
     const lateDeduction = isKaryawanTetap ? lateMinutes * lateRatePerMinute : 0;
 
-    const totalDeductions = bpjsKes + bpjsTk + absenceDeduction + lateDeduction;
-    const netSalary = Math.max(0, grossIncome - totalDeductions);
+    // BPJS Kesehatan Keluarga tiap bulan berbeda -> dikosongkan (0) untuk periode baru; diisi manual oleh Superadmin
+    const totalBaseDeductions = bpjsKes + bpjsTk + absenceDeduction + lateDeduction;
+    const netSalary = Math.max(0, grossIncome - totalBaseDeductions);
     const slipNotes = isKaryawanTetap
       ? `Gaji Karyawan Tetap Rp 140.000/hari kerja Senin-Jumat (${workdaysInMonth} hk, Denda Telat ${lateMinutes} mnt @ Rp ${lateRatePerMinute.toLocaleString('id-ID')}, Tanpa Lembur & BPJS)`
       : `Lembur disinkronkan dari periode kerja ${arrears.sourceOvertimeMonth} (Sistem Bulan Mundur N-1)`;
@@ -1204,31 +1291,36 @@ async function generateBackendPayrollForPeriod(pool, period) {
     const slipRes = await pool.query(`
       INSERT INTO hrm_payroll_slips (
         period_id, user_id, period_label, base_salary,
+        pesangon_label, pesangon_amount,
         position_allowance, meal_allowance, transport_allowance, other_allowances,
         total_overtime_pay, gross_income, late_deduction, absence_deduction,
-        bpjs_kesehatan_deduction, bpjs_ketenagakerjaan_deduction, tax_deduction,
+        bpjs_kesehatan_deduction, bpjs_kesehatan_keluarga_deduction, bpjs_ketenagakerjaan_deduction, tax_deduction,
         total_deductions, net_salary, alpa_days, alpa_rate, status,
         notes, updated_at
       ) VALUES (
         $1, $2, $3, $4,
+        $5, $6,
         0, 0, 0, '[]'::jsonb,
-        $5, $6, $7, $8,
-        $9, $10, 0,
-        $11, $12, $13, $14, 'draft',
-        $15, NOW()
+        $7, $8, $9, $10,
+        $11, 0, $12, 0,
+        $13, $14, $15, $16, 'draft',
+        $17, NOW()
       )
       ON CONFLICT (period_id, user_id) DO UPDATE SET
         period_label = EXCLUDED.period_label,
         base_salary = EXCLUDED.base_salary,
+        pesangon_label = EXCLUDED.pesangon_label,
+        pesangon_amount = EXCLUDED.pesangon_amount,
         total_overtime_pay = EXCLUDED.total_overtime_pay,
         gross_income = EXCLUDED.gross_income,
         late_deduction = EXCLUDED.late_deduction,
         absence_deduction = EXCLUDED.absence_deduction,
         bpjs_kesehatan_deduction = EXCLUDED.bpjs_kesehatan_deduction,
+        bpjs_kesehatan_keluarga_deduction = COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0),
         bpjs_ketenagakerjaan_deduction = EXCLUDED.bpjs_ketenagakerjaan_deduction,
         tax_deduction = 0,
-        total_deductions = EXCLUDED.total_deductions,
-        net_salary = EXCLUDED.net_salary,
+        total_deductions = EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0),
+        net_salary = GREATEST(0, EXCLUDED.gross_income - (EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0))),
         alpa_days = EXCLUDED.alpa_days,
         alpa_rate = EXCLUDED.alpa_rate,
         notes = EXCLUDED.notes,
@@ -1239,13 +1331,15 @@ async function generateBackendPayrollForPeriod(pool, period) {
       emp.userId,
       period.period_label,
       baseSalary,
+      pesangonLabel,
+      pesangonAmount,
       overtimePay,
       grossIncome,
       lateDeduction,
       absenceDeduction,
       bpjsKes,
       bpjsTk,
-      totalDeductions,
+      totalBaseDeductions,
       netSalary,
       alpaDays,
       empAlpaRate,
@@ -1449,6 +1543,136 @@ async function buildShipmentCostControlRadar(pool, workMonthKey) {
   };
 }
 
+async function buildTimesheetAttendanceSummary(pool, monthKey) {
+  const ym = /^\d{4}-\d{2}$/.test(String(monthKey || ''))
+    ? String(monthKey)
+    : new Date().toISOString().slice(0, 7);
+  const [yNum, mNum] = ym.split('-').map(Number);
+  const daysInMonth = new Date(yNum, mNum, 0).getDate();
+  const witaNow = new Date(Date.now() + 8 * 3600000);
+  const todayYmd = witaNow.toISOString().slice(0, 10);
+
+  const [profRes, attRes, leaveRes, schedRes, otRes] = await Promise.all([
+    pool.query(`
+      SELECT p.id, p.nip, p.full_name, d.name AS division_name
+      FROM hrm_profiles p
+      LEFT JOIN hrm_divisions d ON p.division_id = d.id
+      WHERE p.is_active = true
+    `),
+    pool.query(`
+      SELECT user_id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS att_date, status, clock_in
+      FROM hrm_attendances
+      WHERE TO_CHAR(attendance_date, 'YYYY-MM') = $1
+    `, [ym]),
+    pool.query(`
+      SELECT user_id, leave_type, status,
+             TO_CHAR(start_date, 'YYYY-MM-DD') AS start_str,
+             TO_CHAR(end_date, 'YYYY-MM-DD') AS end_str
+      FROM hrm_leave_requests
+      WHERE status = 'approved'
+        AND start_date <= ($1 || '-' || LPAD($2::text, 2, '0'))::date
+        AND end_date >= ($1 || '-01')::date
+    `, [ym, daysInMonth]),
+    pool.query(`
+      SELECT user_id, TO_CHAR(schedule_date, 'YYYY-MM-DD') AS sched_date, is_off, shift_code
+      FROM hrm_employee_schedules
+      WHERE TO_CHAR(schedule_date, 'YYYY-MM') = $1
+    `, [ym]),
+    pool.query(`
+      SELECT user_id, TO_CHAR(date, 'YYYY-MM-DD') AS ot_date
+      FROM hrm_overtime_records
+      WHERE TO_CHAR(date, 'YYYY-MM') = $1 AND status IN ('approved', 'completed')
+    `, [ym]),
+  ]);
+
+  const attMap = new Map();
+  for (const a of attRes.rows) {
+    const k = `${a.user_id}|${a.att_date}`;
+    const existing = attMap.get(k);
+    if (!existing || (!existing.clock_in && a.clock_in)) {
+      attMap.set(k, a);
+    }
+  }
+  const schedMap = new Map();
+  for (const s of schedRes.rows) {
+    schedMap.set(`${s.user_id}|${s.sched_date}`, s);
+  }
+  const otSet = new Set();
+  for (const o of otRes.rows) {
+    otSet.add(`${o.user_id}|${o.ot_date}`);
+  }
+  const leaveByUser = new Map();
+  for (const l of leaveRes.rows) {
+    if (!leaveByUser.has(l.user_id)) leaveByUser.set(l.user_id, []);
+    leaveByUser.get(l.user_id).push(l);
+  }
+
+  const byUserId = {};
+  for (const p of profRes.rows) {
+    if (!isOfficialFrpEmployee(p)) continue;
+    const divName = String(p.division_name || '').toLowerCase();
+    const isMakassarUnregistered = divName.includes('makassar');
+    const userLeaves = leaveByUser.get(p.id) || [];
+
+    let totalHadir = 0;
+    let countA = 0;
+    let countSK = 0;
+    let countI = 0;
+    let countCT = 0;
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${ym}-${String(day).padStart(2, '0')}`;
+      const dow = new Date(yNum, mNum - 1, day).getDay();
+      const isWeekend = dow === 0 || dow === 6;
+
+      const sched = schedMap.get(`${p.id}|${dateStr}`);
+      const isSchedOff = Boolean(sched && (sched.is_off || sched.shift_code === 'OFF'));
+
+      const leaveOnDay = userLeaves.find((l) => l.start_str <= dateStr && l.end_str >= dateStr);
+      if (leaveOnDay) {
+        const lt = String(leaveOnDay.leave_type || '').toLowerCase();
+        if (lt.includes('sakit') || lt.includes('sick')) { countSK++; continue; }
+        if (lt.includes('izin') || lt.includes('emergency') || lt.includes('permission') || lt.includes('unpaid') || lt.includes('dinas')) { countI++; continue; }
+        countCT++;
+        continue;
+      }
+
+      const att = attMap.get(`${p.id}|${dateStr}`);
+      if (att) {
+        const st = String(att.status || '').toLowerCase().trim();
+        if (st === 'cuti' || st.includes('cuti')) { countCT++; continue; }
+        if (st === 'sakit' || st.includes('sakit')) { countSK++; continue; }
+        if (st === 'izin' || st.includes('izin')) { countI++; continue; }
+        if (st === 'mangkir' || st === 'alpa' || st === 'alfa') {
+          if (!isMakassarUnregistered) countA++;
+          continue;
+        }
+        if (isSchedOff || st === 'off' || st === 'libur') {
+          continue;
+        }
+        if (st === 'hadir' || st === 'terlambat' || st === 'present' || att.clock_in) {
+          totalHadir++;
+          continue;
+        }
+        continue;
+      }
+
+      if (isSchedOff || isMakassarUnregistered) continue;
+
+      if (ym === '2026-10') {
+        if (!isWeekend || sched) totalHadir++;
+      } else if (!isWeekend && dateStr < todayYmd) {
+        if (sched && !sched.is_off) countA++;
+        else if (!sched && !otSet.has(`${p.id}|${dateStr}`)) countA++;
+      }
+    }
+
+    byUserId[p.id] = { totalHadir, countA, countSK, countI, countCT };
+  }
+
+  return { month: ym, byUserId };
+}
+
 export {
   classifyFrpGroup,
   isOfficialFrpEmployee,
@@ -1463,4 +1687,5 @@ export {
   buildPayrollArrearsOvertimeRecap,
   generateBackendPayrollForPeriod,
   buildShipmentCostControlRadar,
+  buildTimesheetAttendanceSummary,
 };
