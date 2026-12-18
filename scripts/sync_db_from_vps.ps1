@@ -38,16 +38,21 @@ if (-not $SkipGitPull) {
 }
 
 Write-Host "`n[2/4] Mengambil snapshot database terbaru dari VPS ($VpsHost)..." -ForegroundColor Cyan
+$RemoteDump = "${VpsRepoDir}/backups/hrm_latest.dump"
 if ($LiveDump) {
   Write-Host " -> Menjalankan pg_dump live di VPS..." -ForegroundColor Yellow
-  & ssh @SshArgs $VpsHost "docker exec hrm-database pg_dump -U hrm_user -d hrm_db -Fc" > $LocalDump
+  & ssh @SshArgs $VpsHost "mkdir -p ${VpsRepoDir}/backups && docker exec hrm-database pg_dump -U hrm_user -d hrm_db -Fc > ${RemoteDump}"
+  if ($LASTEXITCODE -ne 0) { throw "Gagal menjalankan pg_dump di VPS." }
+  & scp @SshArgs "${VpsHost}:${RemoteDump}" $LocalDump
+  if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh file dump dari VPS." }
 } else {
-  $RemoteDump = "${VpsRepoDir}/backups/hrm_latest.dump"
-  try {
+  & scp @SshArgs "${VpsHost}:${RemoteDump}" $LocalDump
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host " -> File hrm_latest.dump belum ada di VPS, membuat snapshot live terlebih dahulu..." -ForegroundColor Yellow
+    & ssh @SshArgs $VpsHost "mkdir -p ${VpsRepoDir}/backups && docker exec hrm-database pg_dump -U hrm_user -d hrm_db -Fc > ${RemoteDump}"
+    if ($LASTEXITCODE -ne 0) { throw "Gagal menjalankan pg_dump di VPS." }
     & scp @SshArgs "${VpsHost}:${RemoteDump}" $LocalDump
-  } catch {
-    Write-Host " -> File hrm_latest.dump belum ada di VPS, fallback ke pg_dump live..." -ForegroundColor Yellow
-    & ssh @SshArgs $VpsHost "docker exec hrm-database pg_dump -U hrm_user -d hrm_db -Fc" > $LocalDump
+    if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh file dump dari VPS." }
   }
 }
 
@@ -68,7 +73,7 @@ try {
   }
 
   Write-Host "`n[4/4] Melakukan restore snapshot ke database lokal..." -ForegroundColor Cyan
-  Get-Content -Path $LocalDump -Raw -Encoding Byte | docker exec -i hrm-database pg_restore --clean --if-exists --no-owner --no-privileges -U hrm_user -d hrm_db
+  cmd /c "docker exec -i hrm-database pg_restore --clean --if-exists --no-owner --no-privileges -U hrm_user -d hrm_db < `"$LocalDump`""
   if ($LASTEXITCODE -ne 0) {
     Write-Warning "pg_restore selesai dengan beberapa notice/warning non-fatal (normal untuk --clean)."
   }
