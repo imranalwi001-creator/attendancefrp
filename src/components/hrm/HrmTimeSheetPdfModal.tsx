@@ -18,6 +18,14 @@ import { Printer, Download, FileSpreadsheet, X, Users, Calendar, Info, RotateCw,
 import defaultLogo from '@/assets/logo.png';
 import * as XLSX from 'xlsx';
 
+// Payroll bulan N memakai lembur bulan N-1 (sistem bulan mundur)
+const getPreviousMonthKey = (ym: string): string => {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  if (!y || !m) return ym;
+  const d = new Date(y, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
 export type TimeSheetGroupOption = 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP' | 'ALL';
 
 export interface HrmTimeSheetPdfModalProps {
@@ -79,6 +87,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   const [activeEmployees, setActiveEmployees] = useState<UserProfile[]>(employees || []);
   const [activeAttendances, setActiveAttendances] = useState<AttendanceRecord[]>(attendances || []);
   const [activeOvertimes, setActiveOvertimes] = useState<OvertimeRecord[]>(overtimes || []);
+  // Lembur bulan N-1 (sumber lembur yang dibayarkan pada payroll bulan terpilih)
+  const [activeArrearsOvertimes, setActiveArrearsOvertimes] = useState<OvertimeRecord[]>([]);
+  const [arrearsRecapMap, setArrearsRecapMap] = useState<Record<string, any>>({});
   const [activeLeaves, setActiveLeaves] = useState<LeaveRequest[]>(leaves || []);
   const [activeSchedules, setActiveSchedules] = useState<any[]>([]);
   const [activeSalaryProfiles, setActiveSalaryProfiles] = useState<any[]>([]);
@@ -101,11 +112,14 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   const fetchLatestTimeSheetData = React.useCallback(async (targetMonth: string) => {
     setIsFetchingData(true);
     const ts = Date.now();
+    const prevMonth = getPreviousMonthKey(targetMonth);
     try {
-      const [uJson, aJson, oJson, lJson, sJson, spJson, limJson] = await Promise.all([
+      const [uJson, aJson, oJson, oPrevJson, recapJson, lJson, sJson, spJson, limJson] = await Promise.all([
         api.get<{ success: boolean; data: any[] }>(`/users?_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/attendances?month=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/overtime?month=${targetMonth}&_t=${ts}`).catch(() => null),
+        api.get<{ success: boolean; data: any[] }>(`/overtime?month=${prevMonth}&_t=${ts}`).catch(() => null),
+        api.get<{ success: boolean; data: any }>(`/overtime/payroll-arrears-recap?payrollMonth=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/leaves?_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/employee-schedules?month=${targetMonth}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/payroll/profiles?_t=${ts}`).catch(() => null),
@@ -113,6 +127,18 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       ]);
       if (limJson?.success && limJson.map) {
         setOvertimeLimitsMap(limJson.map);
+      }
+      if (oPrevJson?.success && Array.isArray(oPrevJson.data)) {
+        setActiveArrearsOvertimes(oPrevJson.data);
+      }
+      if (recapJson?.success && recapJson.data && Array.isArray(recapJson.data.employees)) {
+        const nextMap: Record<string, any> = {};
+        for (const e of recapJson.data.employees) {
+          if (e?.userId) nextMap[String(e.userId)] = e;
+          const nipNorm = String(e?.nip || '').replace(/[\s.]/g, '').toUpperCase();
+          if (nipNorm) nextMap[`nip:${nipNorm}`] = e;
+        }
+        setArrearsRecapMap(nextMap);
       }
       if (uJson?.success && Array.isArray(uJson.data) && uJson.data.length > 0) {
         const mappedUsers: UserProfile[] = uJson.data
@@ -199,6 +225,14 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
 
   const monthLabel = useMemo(() => {
     return new Date(yearNum, monthNum - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }).toUpperCase();
+  }, [yearNum, monthNum]);
+
+  // Lembur yang dibayarkan pada payroll bulan terpilih = lembur bulan sebelumnya (N-1)
+  const arrearsMonth = useMemo(() => getPreviousMonthKey(selectedMonth), [selectedMonth]);
+  const arrearsMonthLabel = useMemo(() => {
+    return new Date(yearNum, monthNum - 2, 1)
+      .toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
+      .toUpperCase();
   }, [yearNum, monthNum]);
 
   const daysInMonth = useMemo(() => {
@@ -387,12 +421,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
           empDivCode === 'MPPMKSR' ||
           empDivCode === 'WSM');
 
-      // 4. Approved overtimes (0 untuk 3 Karyawan Tetap Pimpinan — Strict user_id match)
-      const empOts = isSpecialPermanent ? [] : activeOvertimes.filter((o) => {
+      // 4. Approved overtimes bulan N-1 (sumber lembur payroll bulan terpilih — Strict user_id match)
+      const empOts = isSpecialPermanent ? [] : activeArrearsOvertimes.filter((o) => {
         const oNipNorm = ((o as any).user_nip || (o as any).userNip || (o as any).nip || '').replace(/[\s.]/g, '').toUpperCase();
         const oUserId = ((o as any).user_id || (o as any).userId || '').toString();
         const oDateStr = ((o as any).date_str || (o as any).date || '').toString().slice(0, 10);
-        const inMonth = oDateStr.startsWith(selectedMonth);
+        const inMonth = oDateStr.startsWith(arrearsMonth);
         const isApp = (o.status || '').toLowerCase() === 'approved' || Boolean((o as any).assignedByAdmin || (o as any).isManualAdmin);
         return inMonth && isApp && matchesEmployeeStrict(oUserId, oNipNorm);
       });
@@ -703,9 +737,22 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       const rawRealHours = isSpecialPermanent ? 0 : realHours;
       const rawPaidHours = isSpecialPermanent ? 0 : paidHours;
       const isLimitCapped = Boolean(!isSpecialPermanent && empGroupCat === 'SHIPMENT' && overtimeLimit && rawRealHours > overtimeLimit);
-      const finalRealHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit : rawRealHours);
-      const finalPaidHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit * 2 : rawPaidHours);
-      const totalPay = isSpecialPermanent ? 0 : Math.round(finalPaidHours * empHourlyRate);
+      const clientRealHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit : rawRealHours);
+      const clientPaidHours = isSpecialPermanent ? 0 : (isLimitCapped && overtimeLimit ? overtimeLimit * 2 : rawPaidHours);
+      // Prioritaskan angka resmi mesin lembur server (sama dengan Total Lembur pada slip payroll bulan berjalan)
+      const recapEmp = !isSpecialPermanent
+        ? (arrearsRecapMap[empIdStr] || arrearsRecapMap[`nip:${empNipNorm}`] || null)
+        : null;
+      const recapRawRealHours = recapEmp ? Number(recapEmp.rawApprovedHours ?? 0) : 0;
+      const finalRealHours = recapEmp
+        ? (overtimeLimit && recapRawRealHours > overtimeLimit ? overtimeLimit : recapRawRealHours)
+        : clientRealHours;
+      const finalPaidHours = recapEmp ? Number(recapEmp.paidHours ?? 0) : clientPaidHours;
+      const totalPay = isSpecialPermanent
+        ? 0
+        : recapEmp
+          ? Math.round(Number(recapEmp.calculatedPay || 0))
+          : Math.round(finalPaidHours * empHourlyRate);
 
       // Gaji Pokok, Potongan (BPJS TK 3% + BPJS Kes 1% + Alpa, PPh 21 = Rp 0), & Gaji Bersih (THP)
       const sp: any = getLiveSalaryProfile(emp);
@@ -774,7 +821,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         gajiBersih,
       };
     });
-  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, activeSalaryProfiles, getLiveSalaryProfile, selectedMonth, daysMeta, overtimeLimitsMap]);
+  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeArrearsOvertimes, arrearsRecapMap, activeSchedules, activeSalaryProfiles, getLiveSalaryProfile, selectedMonth, arrearsMonth, daysMeta, overtimeLimitsMap]);
 
   // Rows filtered by selectedGroup with sequential numbering 1..N
   const timeSheetRows = useMemo(() => {
@@ -1008,6 +1055,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     const headers3 = [`UNIT : ${meta.unit}`];
     const headers4 = [`SEKSI : ${meta.seksi}`];
     const headers5 = [`PERIODE : ${monthLabel}`];
+    const headers6 = [`SUMBER LEMBUR : SPKL ${arrearsMonthLabel} (SISTEM BULAN MUNDUR N-1)`];
 
     const showBpjsForGroup = grpKey !== 'KARYAWAN TETAP';
     const salaryColCount = 1 + (showBpjsForGroup ? 2 : 0) + 2 + 3; // Gaji Pokok + [BPJS TK, BPJS Kes] + Total Telat + Pot. Telat + Pot. Alpa + Total Potongan + Gaji Bersih
@@ -1159,6 +1207,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       headers3,
       headers4,
       headers5,
+      headers6,
       [],
       tableHeader1,
       tableHeader2,
@@ -1319,6 +1368,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                     Live DB • {lastSyncedAt}
                   </span>
                 )}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/10 text-sky-700 border border-sky-500/25">
+                  Lembur N-1: {arrearsMonthLabel} → Payroll {monthLabel}
+                </span>
               </p>
             </div>
           </div>
@@ -1485,7 +1537,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                 <Clock size={17} />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-medium text-muted-foreground">Lembur ({grandTotals.realHours.toFixed(1)}j → {grandTotals.paidHours.toFixed(1)}j)</p>
+                <p className="text-[11px] font-medium text-muted-foreground">Lembur N-1 {arrearsMonthLabel} ({grandTotals.realHours.toFixed(1)}j → {grandTotals.paidHours.toFixed(1)}j)</p>
                 {selectedGroup === 'KARYAWAN TETAP' ? (
                   <>
                     <p className="text-sm font-black text-violet-700 font-mono">Non-Lembur</p>
@@ -1608,6 +1660,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
               <div className="month-title text-sm font-black underline uppercase pt-1">
                 {monthLabel}
               </div>
+              <p className="text-[10px] font-bold text-slate-700 uppercase">
+                Kolom Lembur = SPKL {arrearsMonthLabel} (dibayar pada Payroll {monthLabel})
+              </p>
             </div>
 
             {/* MASTER TABLE — Dedicated overflow-x-auto wrapper so sticky left-0 aligns flush with table edge */}
