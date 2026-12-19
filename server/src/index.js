@@ -12571,8 +12571,10 @@ app.put('/api/overtime/:id/status', async (req, res) => {
 });
 
 // PUT /api/overtime/:id - Edit / Koreksi Detail SPKL Lembur (Superadmin / Admin)
-app.put('/api/overtime/:id', async (req, res) => {
+app.put('/api/overtime/:id', async (req, res, next) => {
   const { id } = req.params;
+  // Rute literal (mis. /api/overtime/real-limits, /cost-control-targets) terdaftar setelah ini: teruskan.
+  if (!UUID_REGEX.test(String(id))) return next();
   const {
     date,
     startTime,
