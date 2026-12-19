@@ -996,6 +996,7 @@ export const HrmPayrollPage: React.FC = () => {
   const [liveMonthAttendances, setLiveMonthAttendances] = useState<any[]>([]);
   const [liveMonthOvertimes, setLiveMonthOvertimes] = useState<any[]>([]);
   const [liveMonthSyncedAt, setLiveMonthSyncedAt] = useState<string>('');
+  const [timesheetAttSummary, setTimesheetAttSummary] = useState<Record<string, { totalHadir: number; countA: number; countSK: number; countI: number; countCT: number }>>({});
 
   const openMonthlyTimeSheet = (grp: TimeSheetGroupOption) => {
     setTimeSheetInitialGroup(grp);
@@ -1007,6 +1008,31 @@ export const HrmPayrollPage: React.FC = () => {
   const [createYear, setCreateYear] = useState(new Date().getFullYear());
   const [printSlip, setPrintSlip] = useState<PayrollSlip | null>(null);
   const [profileUser, setProfileUser] = useState<{ id: string; name: string } | null>(null);
+  const [editingBpjsKelSlipId, setEditingBpjsKelSlipId] = useState<string | null>(null);
+  const [editingBpjsKelValue, setEditingBpjsKelValue] = useState<string>('0');
+  const [savingBpjsKel, setSavingBpjsKel] = useState(false);
+
+  const handleSaveBpjsKeluarga = async (slip: PayrollSlip) => {
+    const amount = Math.max(0, Math.round(Number(String(editingBpjsKelValue || '0').replace(/[^\d]/g, '')) || 0));
+    setSavingBpjsKel(true);
+    try {
+      await api.put(`/payroll/slips/${slip.id}/bpjs-keluarga`, { amount });
+      toast({
+        title: 'BPJS Kesehatan Keluarga Disimpan',
+        description: `Potongan BPJS Kes. Keluarga ${slip.userName} (${slip.periodLabel}) diperbarui menjadi ${fmtRp(amount)}.`,
+      });
+      setEditingBpjsKelSlipId(null);
+      await loadAllPayrollFromBackend(false);
+    } catch (err: any) {
+      toast({
+        title: 'Gagal Menyimpan BPJS Keluarga',
+        description: err?.message || 'Terjadi kesalahan saat menyimpan ke server.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSavingBpjsKel(false);
+    }
+  };
 
   const loadAllPayrollFromBackend = useCallback(async (showToast = false) => {
     setLoadingBackend(true);
@@ -1412,12 +1438,14 @@ export const HrmPayrollPage: React.FC = () => {
     if (!ym) return;
     const ts = Date.now();
     try {
-      const [aRes, oRes] = await Promise.all([
+      const [aRes, oRes, tsRes] = await Promise.all([
         api.get<{ success: boolean; data: any[] }>(`/attendances?month=${ym}&_t=${ts}`).catch(() => null),
         api.get<{ success: boolean; data: any[] }>(`/overtime?month=${ym}&_t=${ts}`).catch(() => null),
+        api.get<{ success: boolean; data: { byUserId: Record<string, any> } }>(`/timesheet/attendance-summary?month=${ym}&_t=${ts}`).catch(() => null),
       ]);
       if (aRes?.success && Array.isArray(aRes.data)) setLiveMonthAttendances(aRes.data);
       if (oRes?.success && Array.isArray(oRes.data)) setLiveMonthOvertimes(oRes.data);
+      if (tsRes?.success && tsRes.data?.byUserId) setTimesheetAttSummary(tsRes.data.byUserId);
       setLiveMonthSyncedAt(
         new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       );
@@ -2488,26 +2516,44 @@ export const HrmPayrollPage: React.FC = () => {
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
-                      <TableHead className="text-xs font-bold text-foreground text-center w-12">No.</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground">Karyawan</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground">Kelompok</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground">Divisi</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Upah Pokok</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right text-sky-700">Pesangon</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Lembur</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right">Potongan</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-right text-emerald-700">
-                        Gaji Bersih (THP)
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-center w-12 align-middle">No.</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Karyawan</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Kelompok</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Divisi</TableHead>
+                      <TableHead rowSpan={2} className="text-[11px] font-bold text-foreground text-center align-middle bg-sky-50/60 dark:bg-sky-950/30">Jumlah Hari Kerja</TableHead>
+                      <TableHead colSpan={4} className="text-[11px] font-bold text-foreground text-center border-b border-border/60 bg-sky-50/60 dark:bg-sky-950/30">KET.</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">
+                        {filterSlipGroup === 'RUMAH TANGGA' ? 'Upah' : 'Nilai Upah'}
                       </TableHead>
-                      <TableHead className="text-xs font-bold text-foreground">Status</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-center">Akses PWA</TableHead>
-                      <TableHead className="text-xs font-bold text-foreground text-center">Aksi</TableHead>
+                      {filterSlipGroup !== 'RUMAH TANGGA' && (
+                        <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right text-sky-700 align-middle">Pesangon</TableHead>
+                      )}
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">Lembur</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">BPJS Kes 1%</TableHead>
+                      {filterSlipGroup !== 'RUMAH TANGGA' && (
+                        <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">BPJS Kes. Keluarga</TableHead>
+                      )}
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">BPJS TK 3%</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right text-emerald-700 align-middle">
+                        {filterSlipGroup === 'RUMAH TANGGA' ? 'Total Upah' : 'THP + Lembur'}
+                      </TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Status</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-center align-middle">Akses PWA</TableHead>
+                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-center align-middle">Aksi</TableHead>
+                    </TableRow>
+                    <TableRow className="bg-sky-50/60 dark:bg-sky-950/30 hover:bg-sky-50/60">
+                      <TableHead className="text-[10.5px] font-bold text-rose-700 text-center w-9">A</TableHead>
+                      <TableHead className="text-[10.5px] font-bold text-amber-700 text-center w-9">SK</TableHead>
+                      <TableHead className="text-[10.5px] font-bold text-blue-700 text-center w-9">I</TableHead>
+                      <TableHead className="text-[10.5px] font-bold text-emerald-700 text-center w-9">CT</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {filteredSlips.map((slip, idx) => {
                       const slipGroup = resolveFrpGroup(slip);
                       const arrearsInfo = slip.periodId === activeSummaryPeriod?.id ? arrearsHoursByUserId.get(slip.userId) : undefined;
+                      const bpjsKelVal = Number(slip.otherDeductions?.[0]?.amount || 0);
+                      const l1 = timesheetAttSummary[slip.userId];
                       return (
                       <TableRow key={slip.id} className="hover:bg-muted/20">
                         <TableCell className="text-center text-xs font-mono text-muted-foreground">
@@ -2526,18 +2572,35 @@ export const HrmPayrollPage: React.FC = () => {
                         </TableCell>
                         <TableCell>{groupBadge(slipGroup)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{slip.divisionName || '-'}</TableCell>
+                        <TableCell className="text-xs text-center font-mono font-bold text-foreground">
+                          {l1 ? l1.totalHadir : '-'}
+                        </TableCell>
+                        <TableCell className="text-xs text-center font-mono text-rose-700">
+                          {l1 ? l1.countA : '-'}
+                        </TableCell>
+                        <TableCell className="text-xs text-center font-mono text-amber-700">
+                          {l1 ? l1.countSK : '-'}
+                        </TableCell>
+                        <TableCell className="text-xs text-center font-mono text-blue-700">
+                          {l1 ? l1.countI : '-'}
+                        </TableCell>
+                        <TableCell className="text-xs text-center font-mono text-emerald-700">
+                          {l1 ? l1.countCT : '-'}
+                        </TableCell>
                         <TableCell className="text-xs text-right font-mono text-muted-foreground">
                           {fmtRp(slip.baseSalary)}
                         </TableCell>
-                        <TableCell className="text-xs text-right font-mono">
-                          {Number(slip.otherAllowances?.[0]?.amount || 0) > 0 ? (
-                            <span className="font-semibold text-sky-700 dark:text-sky-400">
-                              {fmtRp(Number(slip.otherAllowances?.[0]?.amount || 0))}
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
+                        {filterSlipGroup !== 'RUMAH TANGGA' && (
+                          <TableCell className="text-xs text-right font-mono">
+                            {Number(slip.otherAllowances?.[0]?.amount || 0) > 0 ? (
+                              <span className="font-semibold text-sky-700 dark:text-sky-400">
+                                {fmtRp(Number(slip.otherAllowances?.[0]?.amount || 0))}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+                        )}
                         <TableCell className="text-xs text-right font-mono">
                           {slipGroup === 'KARYAWAN TETAP' ? (
                             <span className="text-muted-foreground text-[11px]">-</span>
@@ -2557,15 +2620,67 @@ export const HrmPayrollPage: React.FC = () => {
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-right font-mono text-red-600">
-                          <div>{fmtRp(slip.totalDeductions)}</div>
-                          {Number(slip.otherDeductions?.[0]?.amount || 0) > 0 && (
-                            <span className="block text-[10px] text-rose-700 dark:text-rose-400">
-                              +BPJS Kel: {fmtRp(Number(slip.otherDeductions?.[0]?.amount || 0))}
-                            </span>
-                          )}
+                          {Number(slip.bpjsKesehatan || 0) > 0 ? fmtRp(slip.bpjsKesehatan) : '-'}
+                        </TableCell>
+                        {filterSlipGroup !== 'RUMAH TANGGA' && (
+                          <TableCell className="text-xs text-right font-mono">
+                            {slipGroup !== 'SHIPMENT' ? (
+                              <span className="text-muted-foreground">-</span>
+                            ) : editingBpjsKelSlipId === slip.id ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  value={editingBpjsKelValue}
+                                  onChange={(e) => setEditingBpjsKelValue(e.target.value)}
+                                  className="h-7 w-24 text-right text-xs font-mono px-1.5"
+                                  disabled={savingBpjsKel}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="default"
+                                  className="h-7 px-2 text-[10px]"
+                                  disabled={savingBpjsKel}
+                                  onClick={() => handleSaveBpjsKeluarga(slip)}
+                                >
+                                  Simpan
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-1.5 text-[10px]"
+                                  disabled={savingBpjsKel}
+                                  onClick={() => setEditingBpjsKelSlipId(null)}
+                                >
+                                  Batal
+                                </Button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBpjsKelSlipId(slip.id);
+                                  setEditingBpjsKelValue(String(bpjsKelVal));
+                                }}
+                                className="inline-flex items-center gap-1 hover:underline text-rose-700 dark:text-rose-400"
+                                title="Klik untuk isi/ubah BPJS Kesehatan Keluarga"
+                              >
+                                <span>{bpjsKelVal > 0 ? fmtRp(bpjsKelVal) : 'Isi'}</span>
+                                <Edit size={10} className="opacity-60" />
+                              </button>
+                            )}
+                          </TableCell>
+                        )}
+                        <TableCell className="text-xs text-right font-mono text-red-600">
+                          {Number(slip.bpjsKetenagakerjaan || 0) > 0 ? fmtRp(slip.bpjsKetenagakerjaan) : '-'}
                           {Number(slip.lateDeduction || 0) > 0 && (
                             <span className="block text-[10px] text-amber-700 dark:text-amber-400">
                               Telat: {fmtRp(slip.lateDeduction)}
+                            </span>
+                          )}
+                          {Number(slip.absenceDeduction || 0) > 0 && (
+                            <span className="block text-[10px] text-red-700 dark:text-red-400">
+                              Alpa: {fmtRp(slip.absenceDeduction)}
                             </span>
                           )}
                         </TableCell>

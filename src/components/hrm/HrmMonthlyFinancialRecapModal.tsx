@@ -115,6 +115,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
   const [livePayrollPeriods, setLivePayrollPeriods] = useState<any[]>([]);
   const [livePayrollSlips, setLivePayrollSlips] = useState<any[]>([]);
   const [syncedNextArrears, setSyncedNextArrears] = useState<any>(null);
+  const [syncedArrearsRecap, setSyncedArrearsRecap] = useState<any>(null);
 
   // Sinkronisasi prop initialOvertimes jika berubah
   useEffect(() => {
@@ -156,6 +157,45 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
   const nextMonthLabel = useMemo(() => formatYearMonthId(nextPayrollMonth), [nextPayrollMonth]);
   const nextMonthShort = useMemo(() => formatYearMonthId(nextPayrollMonth, true), [nextPayrollMonth]);
 
+  const [timesheetAttSummary, setTimesheetAttSummary] = useState<Record<string, { totalHadir: number; countA: number; countSK: number; countI: number; countCT: number }>>({});
+
+  // Rekap lembur resmi server untuk payroll bulan terpilih (sumber lembur N-1 = arrearsMonth)
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setSyncedArrearsRecap(null);
+    fetch(`/api/overtime/payroll-arrears-recap?payrollMonth=${encodeURIComponent(selectedMonth)}`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (!cancelled && res?.success && res.data) {
+          setSyncedArrearsRecap(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedMonth]);
+
+  // Map hasil kalkulasi resmi server per karyawan (userId & NIP)
+  const buildRecapEmployeeMap = (recap: any, expectedPayrollMonth: string) => {
+    const map = new Map<string, any>();
+    if (!recap || recap.payrollMonth !== expectedPayrollMonth || !Array.isArray(recap.employees)) return map;
+    recap.employees.forEach((e: any) => {
+      if (e.userId) map.set(String(e.userId), e);
+      if (e.nip) map.set(String(e.nip).replace(/[\s.]/g, '').toUpperCase(), e);
+    });
+    return map;
+  };
+  const arrearsRecapMap = useMemo(
+    () => buildRecapEmployeeMap(syncedArrearsRecap, selectedMonth),
+    [syncedArrearsRecap, selectedMonth]
+  );
+  const nextRecapMap = useMemo(
+    () => buildRecapEmployeeMap(syncedNextArrears, nextPayrollMonth),
+    [syncedNextArrears, nextPayrollMonth]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -167,10 +207,18 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         }
       })
       .catch(() => {});
+    fetch(`/api/timesheet/attendance-summary?month=${encodeURIComponent(selectedMonth)}`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (!cancelled && res?.success && res.data?.byUserId) {
+          setTimesheetAttSummary(res.data.byUserId);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isOpen, nextPayrollMonth]);
+  }, [isOpen, nextPayrollMonth, selectedMonth]);
 
   // Format label bulan terpilih (contoh: "November 2026")
   const selectedMonthLabel = useMemo(() => {
@@ -419,13 +467,34 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
       });
 
       const baseSalary = authSlip ? Number(authSlip.base_salary || 0) : payCalc.baseSalary;
-      const pesangonAmount = authSlip ? Number(authSlip.pesangon_amount || 0) : 0;
+      const pesangonAmount = authSlip
+        ? Number(authSlip.pesangon_amount || 0)
+        : (opGroup === 'SHIPMENT' ? Math.round(baseSalary / 12) : 0);
+      // Data resmi hasil mesin kalkulasi server (pengali SPL, potongan istirahat, plafon grup)
+      const serverArrearsEmp = arrearsRecapMap.get(String(u.id)) || arrearsRecapMap.get(uNipNorm) || null;
+      const serverNextEmp = nextRecapMap.get(String(u.id)) || nextRecapMap.get(uNipNorm) || null;
       const effectiveArrearsOtPay = authSlip
         ? Number(authSlip.total_overtime_pay || 0)
+        : serverArrearsEmp
+        ? Math.round(Number(serverArrearsEmp.calculatedPay || 0))
         : Math.round(arrearsOtPay);
+      const effectiveArrearsOtHours = serverArrearsEmp
+        ? Number(serverArrearsEmp.rawApprovedHours || 0)
+        : arrearsOtHours;
+      const effectiveArrearsSpklCount = serverArrearsEmp
+        ? Number(serverArrearsEmp.spklApprovedCount || 0)
+        : arrearsSpklCount;
       const effectiveMonthOtPay = nextMonthSlip
         ? Number(nextMonthSlip.total_overtime_pay || 0)
+        : serverNextEmp
+        ? Math.round(Number(serverNextEmp.calculatedPay || 0))
         : Math.round(monthOtPay);
+      const effectiveMonthOtHours = serverNextEmp
+        ? Number(serverNextEmp.rawApprovedHours || 0)
+        : monthOtHours;
+      const effectiveSpklCount = serverNextEmp
+        ? Number(serverNextEmp.spklApprovedCount || 0)
+        : spklCount;
       const bpjsTk = authSlip ? Number(authSlip.bpjs_ketenagakerjaan_deduction || 0) : payCalc.bpjsTk;
       const bpjsKes = authSlip ? Number(authSlip.bpjs_kesehatan_deduction || 0) : payCalc.bpjsKes;
       const bpjsKesKeluarga = authSlip ? Number(authSlip.bpjs_kesehatan_keluarga_deduction || 0) : 0;
@@ -434,7 +503,9 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
       const alpaDeduction = authSlip ? Number(authSlip.absence_deduction || 0) : payCalc.alpaDeduction;
       const otherDeduction = lateDeduction + alpaDeduction;
       const totalDeductions = authSlip ? Number(authSlip.total_deductions || 0) : (totalBpjs + otherDeduction);
-      const netSalary = authSlip ? Number(authSlip.net_salary || 0) : payCalc.netSalary;
+      const netSalary = authSlip
+        ? Number(authSlip.net_salary || 0)
+        : Math.max(0, baseSalary + pesangonAmount + effectiveArrearsOtPay - totalDeductions);
 
       return {
         sequenceNo: idx + 1,
@@ -461,12 +532,12 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         todayOtHours,
         todayOtPay: Math.round(todayOtPay),
         isTodayRelief,
-        monthOtHours,
+        monthOtHours: effectiveMonthOtHours,
         monthOtPay: effectiveMonthOtPay,
-        spklCount,
-        arrearsOtHours,
+        spklCount: effectiveSpklCount,
+        arrearsOtHours: effectiveArrearsOtHours,
         arrearsOtPay: effectiveArrearsOtPay,
-        arrearsSpklCount,
+        arrearsSpklCount: effectiveArrearsSpklCount,
         otDateDetails: otDateDetails || '-',
         rawOts: userMonthOts,
         baseSalary,
@@ -483,7 +554,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         hasSlipSync: Boolean(authSlip),
       };
     });
-  }, [officialEmps, normalizedOvertimes, schedules, attendances, leaves, todayStr, selectedMonth, arrearsMonth, selectedMonthLabel, selectedMonthSlipsMap, nextMonthSlipsMap]);
+  }, [officialEmps, normalizedOvertimes, schedules, attendances, leaves, todayStr, selectedMonth, arrearsMonth, selectedMonthLabel, selectedMonthSlipsMap, nextMonthSlipsMap, arrearsRecapMap, nextRecapMap]);
 
   // ─── 2. REKAPAN LEMBUR & KINERJA PER KELOMPOK (3 KELOMPOK RESMI PT FRP) ───
   const divisionRecap = useMemo(() => {
@@ -1966,29 +2037,52 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                 <Table>
                   <TableHeader className="bg-emerald-700/10 sticky top-0 z-10">
                     <TableRow className="text-[11px] font-semibold text-muted-foreground border-b border-border">
-                      <TableHead className="w-10 text-center">#</TableHead>
-                      <TableHead className="min-w-[165px]">Karyawan &amp; NIP</TableHead>
-                      <TableHead className="min-w-[100px] text-center">Kelompok</TableHead>
-                      <TableHead className="min-w-[110px] text-right">Upah Pokok</TableHead>
-                      <TableHead className="min-w-[105px] text-right text-sky-700">Pesangon</TableHead>
-                      <TableHead className="min-w-[120px] text-right">Lembur {summary.arrearsMonthShort}</TableHead>
-                      <TableHead className="min-w-[95px] text-right">BPJS TK 3%</TableHead>
-                      <TableHead className="min-w-[95px] text-right">BPJS Kes 1%</TableHead>
-                      <TableHead className="min-w-[95px] text-right">BPJS Kel.</TableHead>
-                      <TableHead className="min-w-[95px] text-right">Pot. Lain</TableHead>
-                      <TableHead className="min-w-[110px] text-right">Total Potongan</TableHead>
-                      <TableHead className="min-w-[130px] text-right text-emerald-700">Gaji Bersih (THP)</TableHead>
+                      <TableHead rowSpan={2} className="w-10 text-center align-middle">#</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[165px] align-middle">Karyawan &amp; NIP</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[100px] text-center align-middle">Kelompok</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[72px] text-center align-middle bg-sky-50/60 dark:bg-sky-950/30">Jumlah Hari Kerja</TableHead>
+                      <TableHead colSpan={4} className="text-center border-b border-border bg-sky-50/60 dark:bg-sky-950/30">KET.</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[110px] text-right align-middle">
+                        {selectedGroup === 'RUMAH TANGGA' ? 'Upah' : 'Nilai Upah'}
+                      </TableHead>
+                      {selectedGroup !== 'RUMAH TANGGA' && (
+                        <TableHead rowSpan={2} className="min-w-[105px] text-right text-sky-700 align-middle">Pesangon</TableHead>
+                      )}
+                      <TableHead rowSpan={2} className="min-w-[120px] text-right align-middle">Lembur {summary.arrearsMonthShort}</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[95px] text-right align-middle">BPJS Kes 1%</TableHead>
+                      {selectedGroup !== 'RUMAH TANGGA' && (
+                        <TableHead rowSpan={2} className="min-w-[105px] text-right align-middle">BPJS Kes. Keluarga</TableHead>
+                      )}
+                      <TableHead rowSpan={2} className="min-w-[95px] text-right align-middle">BPJS TK 3%</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[90px] text-right align-middle">Pot. Lain</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[110px] text-right align-middle">Total Potongan</TableHead>
+                      <TableHead rowSpan={2} className="min-w-[130px] text-right text-emerald-700 align-middle">
+                        {selectedGroup === 'RUMAH TANGGA' ? 'Total Upah' : 'THP + Lembur'}
+                      </TableHead>
+                    </TableRow>
+                    <TableRow className="text-[10.5px] font-bold text-muted-foreground border-b border-border bg-sky-50/60 dark:bg-sky-950/30">
+                      <TableHead className="w-10 text-center text-rose-700">A</TableHead>
+                      <TableHead className="w-10 text-center text-amber-700">SK</TableHead>
+                      <TableHead className="w-10 text-center text-blue-700">I</TableHead>
+                      <TableHead className="w-10 text-center text-emerald-700">CT</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody className="divide-y divide-border/60 text-xs">
                     {filteredList.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={12} className="py-8 text-center text-muted-foreground text-xs">
+                        <TableCell colSpan={selectedGroup === 'RUMAH TANGGA' ? 15 : 17} className="py-8 text-center text-muted-foreground text-xs">
                           Tidak ada data karyawan yang cocok.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      filteredList.map((item, idx) => (
+                      filteredList.map((item, idx) => {
+                        const l1 = timesheetAttSummary[item.userId];
+                        const jmlHk = l1 ? l1.totalHadir : item.hadirCount;
+                        const cntA = l1 ? l1.countA : item.alpaCount;
+                        const cntSK = l1 ? l1.countSK : item.sakitCount;
+                        const cntI = l1 ? l1.countI : item.izinCount;
+                        const cntCT = l1 ? l1.countCT : item.cutiCount;
+                        return (
                         <TableRow key={item.userId} className="hover:bg-muted/30 transition-colors">
                           <TableCell className="text-center font-mono text-[11px] text-muted-foreground">
                             {idx + 1}
@@ -2005,12 +2099,19 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                               {getOpGroupBadgeLabel(item.opGroup)}
                             </Badge>
                           </TableCell>
+                          <TableCell className="text-center font-mono font-bold text-xs">{jmlHk}</TableCell>
+                          <TableCell className="text-center font-mono text-xs text-rose-700">{cntA}</TableCell>
+                          <TableCell className="text-center font-mono text-xs text-amber-700">{cntSK}</TableCell>
+                          <TableCell className="text-center font-mono text-xs text-blue-700">{cntI}</TableCell>
+                          <TableCell className="text-center font-mono text-xs text-emerald-700">{cntCT}</TableCell>
                           <TableCell className="text-right font-mono text-xs">
                             Rp {item.baseSalary.toLocaleString('id-ID')}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs font-semibold text-sky-700 dark:text-sky-400">
-                            {item.pesangonAmount > 0 ? `+Rp ${item.pesangonAmount.toLocaleString('id-ID')}` : <span className="text-muted-foreground font-normal">-</span>}
-                          </TableCell>
+                          {selectedGroup !== 'RUMAH TANGGA' && (
+                            <TableCell className="text-right font-mono text-xs font-semibold text-sky-700 dark:text-sky-400">
+                              {item.pesangonAmount > 0 ? `+Rp ${item.pesangonAmount.toLocaleString('id-ID')}` : <span className="text-muted-foreground font-normal">-</span>}
+                            </TableCell>
+                          )}
                           <TableCell className="text-right font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                             {item.opGroup === 'KARYAWAN TETAP' ? (
                               <span className="text-muted-foreground font-normal">-</span>
@@ -2021,13 +2122,15 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                             )}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs text-rose-600 dark:text-rose-400">
-                            {item.bpjsTk > 0 ? `-Rp ${item.bpjsTk.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs text-rose-600 dark:text-rose-400">
                             {item.bpjsKes > 0 ? `-Rp ${item.bpjsKes.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
                           </TableCell>
+                          {selectedGroup !== 'RUMAH TANGGA' && (
+                            <TableCell className="text-right font-mono text-xs text-rose-600 dark:text-rose-400">
+                              {item.bpjsKesKeluarga > 0 ? `-Rp ${item.bpjsKesKeluarga.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
+                            </TableCell>
+                          )}
                           <TableCell className="text-right font-mono text-xs text-rose-600 dark:text-rose-400">
-                            {item.bpjsKesKeluarga > 0 ? `-Rp ${item.bpjsKesKeluarga.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
+                            {item.bpjsTk > 0 ? `-Rp ${item.bpjsTk.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs text-rose-600 dark:text-rose-400">
                             {item.otherDeduction > 0 ? `-Rp ${item.otherDeduction.toLocaleString('id-ID')}` : <span className="text-muted-foreground">-</span>}
@@ -2039,7 +2142,8 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                             Rp {item.netSalary.toLocaleString('id-ID')}
                           </TableCell>
                         </TableRow>
-                      ))
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>

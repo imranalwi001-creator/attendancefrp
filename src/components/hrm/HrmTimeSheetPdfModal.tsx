@@ -89,14 +89,14 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     if (employees && employees.length > 0) setActiveEmployees(employees);
   }, [employees]);
   React.useEffect(() => {
-    if (attendances && attendances.length > 0) setActiveAttendances(attendances);
-  }, [attendances]);
+    if (!open && attendances && attendances.length > 0) setActiveAttendances(attendances);
+  }, [open, attendances]);
   React.useEffect(() => {
-    if (overtimes && overtimes.length > 0) setActiveOvertimes(overtimes);
-  }, [overtimes]);
+    if (!open && overtimes && overtimes.length > 0) setActiveOvertimes(overtimes);
+  }, [open, overtimes]);
   React.useEffect(() => {
-    if (leaves && leaves.length > 0) setActiveLeaves(leaves);
-  }, [leaves]);
+    if (!open && leaves && leaves.length > 0) setActiveLeaves(leaves);
+  }, [open, leaves]);
 
   const fetchLatestTimeSheetData = React.useCallback(async (targetMonth: string) => {
     setIsFetchingData(true);
@@ -158,9 +158,19 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   }, []);
 
   React.useEffect(() => {
-    if (open) {
-      fetchLatestTimeSheetData(selectedMonth);
-    }
+    if (!open) return;
+    fetchLatestTimeSheetData(selectedMonth);
+    const onSync = () => fetchLatestTimeSheetData(selectedMonth);
+    window.addEventListener('hrm_attendance_updated', onSync);
+    window.addEventListener('hrm_overtime_updated', onSync);
+    window.addEventListener('hrm_leave_updated', onSync);
+    window.addEventListener('hrm_data_updated', onSync);
+    return () => {
+      window.removeEventListener('hrm_attendance_updated', onSync);
+      window.removeEventListener('hrm_overtime_updated', onSync);
+      window.removeEventListener('hrm_leave_updated', onSync);
+      window.removeEventListener('hrm_data_updated', onSync);
+    };
   }, [open, selectedMonth, fetchLatestTimeSheetData]);
 
   React.useEffect(() => {
