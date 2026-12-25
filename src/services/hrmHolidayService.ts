@@ -74,6 +74,15 @@ export const INDONESIA_NATIONAL_HOLIDAYS: NationalHoliday[] = [
 
 export const INDONESIA_NATIONAL_HOLIDAYS_2026 = INDONESIA_NATIONAL_HOLIDAYS.filter((h) => h.year === 2026);
 
+// Cuti bersama khusus Day Shift (bukan libur nasional untuk shift lain)
+export const DAY_SHIFT_CUTI_BERSAMA_2026: NationalHoliday[] = [
+  { date: '2026-12-24', name: 'Cuti Bersama (Khusus Day Shift)', type: 'cuti_bersama', description: 'Khusus Day Shift', year: 2026 },
+];
+
+const dayShiftCutiBersamaMap = new Map<string, NationalHoliday>(
+  DAY_SHIFT_CUTI_BERSAMA_2026.map((h) => [h.date, h])
+);
+
 // In-memory cache for dynamic holidays fetched from server
 let cachedServerHolidays: Map<string, NationalHoliday> = new Map();
 let isInitialized = false;
@@ -111,6 +120,26 @@ export const hrmHolidayService = {
       // Fallback ke built-in list
     }
     return Array.from(cachedServerHolidays.values());
+  },
+
+  /**
+   * Mengecek apakah tanggal adalah Cuti Bersama khusus Day Shift (misal 24 Des 2026)
+   */
+  isDayShiftCutiBersama(dateStr: string): { isHoliday: boolean; holiday?: NationalHoliday } {
+    if (!dateStr) return { isHoliday: false };
+    const cleanDate = dateStr.substring(0, 10);
+    const holiday = dayShiftCutiBersamaMap.get(cleanDate);
+    if (holiday) return { isHoliday: true, holiday };
+    return { isHoliday: false };
+  },
+
+  /**
+   * Hari libur untuk Day Shift: Libur Nasional ATAU Cuti Bersama khusus Day Shift
+   */
+  isHolidayForDayShift(dateStr: string): { isHoliday: boolean; holiday?: NationalHoliday } {
+    const national = this.isNationalHoliday(dateStr);
+    if (national.isHoliday) return national;
+    return this.isDayShiftCutiBersama(dateStr);
   },
 
   /**

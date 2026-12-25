@@ -1947,7 +1947,10 @@ export const hrmService = {
         const dayStr = String(dayNum).padStart(2, '0');
         const dateStr = `${result.year}-${monthStr}-${dayStr}`;
         const asg = r.assignments[dateStr];
-        const code = asg?.shiftCode || 'OFF';
+        const rawCode = asg?.shiftCode || 'OFF';
+        // Aturan PT FRP: Day Shift libur pada Tanggal Merah (libur nasional) dan Cuti Bersama khusus Day Shift
+        const holidayInfo = rawCode === 'DAY' ? hrmHolidayService.isHolidayForDayShift(dateStr) : { isHoliday: false, holiday: undefined };
+        const code = holidayInfo.isHoliday ? 'OFF' : rawCode;
 
         let sName = 'Libur / Off';
         let sStart = '00:00';
@@ -2011,7 +2014,11 @@ export const hrmService = {
           durationHours: duration,
           isNightShift: isNight,
           isOff,
-          notes: `Jadwal Matriks ${result.month}/${result.year}`,
+          notes: holidayInfo.isHoliday
+            ? (holidayInfo.holiday?.type === 'cuti_bersama'
+                ? 'Cuti Bersama Khusus Day Shift • Day Shift Off'
+                : `Libur Nasional: ${holidayInfo.holiday?.name || 'Tanggal Merah'} • Day Shift Off`)
+            : `Jadwal Matriks ${result.month}/${result.year}`,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });

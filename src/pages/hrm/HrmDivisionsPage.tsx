@@ -3,6 +3,7 @@ import { hrmService } from '@/services/hrmService';
 import { fieldSentinelService } from '@/services/fieldSentinelService';
 import { api } from '@/services/apiClient';
 import { Division, UserProfile, DivisionAssignedPost, FIELD_SENTINEL_6_POST_PRESETS } from '@/types/hrm';
+import { hrmHolidayService } from '@/services/hrmHolidayService';
 import {
   Building2,
   Plus,
@@ -538,7 +539,9 @@ export const HrmDivisionsPage: React.FC = () => {
       const defaultShifts = days.map((d) => {
         const dt = new Date(rosterYear, rosterMonth - 1, d);
         const dayOfWeek = dt.getDay(); // 0: Minggu, 6: Sabtu
-        if (dayOfWeek === 0 || dayOfWeek === 6) {
+        const dateStr = `${rosterYear}-${String(rosterMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        // Day Shift libur pada Sabtu, Minggu, Tanggal Merah (libur nasional), dan Cuti Bersama khusus Day Shift
+        if (dayOfWeek === 0 || dayOfWeek === 6 || hrmHolidayService.isHolidayForDayShift(dateStr).isHoliday) {
           return 'OFF';
         }
         return 'DAY';

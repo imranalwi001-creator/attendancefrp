@@ -5,6 +5,9 @@
 // tanpa pernah putus / reset saat masuk tanggal 1 bulan baru.
 // ==============================================================================
 
+// Cuti bersama khusus Day Shift (tanggal merah hanya untuk Day Shift)
+const DAY_SHIFT_CUTI_BERSAMA_DATES = new Set(['2026-12-24']);
+
 const CANDIDATE_8DAY_CYCLES = [
   ['S', 'S', 'P', 'P', 'M', 'M', 'OFF', 'OFF'], // Shipment SIFT 213 (2S-2P-2M-2OFF)
   ['P', 'P', 'S', 'S', 'M', 'M', 'OFF', 'OFF'], // Wisma / Reguler (2P-2S-2M-2OFF)
@@ -110,7 +113,7 @@ function isProtectedOverrideNote(notes) {
  * Deteksi pola rotasi eksak 1 karyawan dari seluruh baris jadwal di bulan sumber (sourceMonth).
  * Mengembalikan fungsi generator(targetDayOffsetFromSourceDay1, targetIsoDate) => shiftCode.
  */
-function detectEmployeePattern(sourceRows, sourceDaysCount) {
+function detectEmployeePattern(sourceRows, sourceDaysCount, holidayDates = new Set()) {
   // Kumpulkan metadata template shift per code dari bulan sumber agar shift_id & jam kerja khusus (misal Pimpinan 08:00-16:00) tetap terjaga 100%
   const customMetaByCode = {};
   const cleanByDayIdx = new Map(); // dayIdx (0..sourceDaysCount-1) => normalized code
@@ -143,12 +146,13 @@ function detectEmployeePattern(sourceRows, sourceDaysCount) {
     if (code && code !== 'OFF') nonOffCodes.add(code);
   }
 
-  // Case 1: Day Shift (hanya DAY & OFF -> Senin-Jumat DAY, Sabtu-Minggu OFF)
+  // Case 1: Day Shift (Senin-Jumat DAY, Sabtu-Minggu OFF, Tanggal Merah OFF)
   if (nonOffCodes.size === 0 || (nonOffCodes.size === 1 && nonOffCodes.has('DAY'))) {
     return {
       kind: 'DAY_WEEKDAY',
       customMetaByCode,
       predict: (_absDayIdx, targetIsoDate) => {
+        if (holidayDates.has(targetIsoDate)) return 'OFF';
         const [y, m, d] = targetIsoDate.split('-').map(Number);
         const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Sun, 6=Sat
         return dow === 0 || dow === 6 ? 'OFF' : 'DAY';
@@ -258,6 +262,7 @@ function detectEmployeePattern(sourceRows, sourceDaysCount) {
     kind: 'FIXED_WEEKDAY',
     customMetaByCode,
     predict: (_absDayIdx, targetIsoDate) => {
+      if (singleCode === 'DAY' && holidayDates.has(targetIsoDate)) return 'OFF';
       const [y, m, d] = targetIsoDate.split('-').map(Number);
       const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
       return dow === 0 || dow === 6 ? 'OFF' : singleCode;
@@ -327,6 +332,28 @@ async function rolloverMonthSchedules(pool, { sourceMonth, targetMonth, forceOve
     existingMap.set(`${r.user_id}__${r.dt}`, r.notes || '');
   }
 
+  // Ambil daftar Tanggal Merah (hari libur nasional) di bulan target.
+  // Karyawan Day Shift libur pada hari libur nasional dan Cuti Bersama khusus Day Shift.
+  let holidayDates = new Set();
+  try {
+    const holRes = await pool.query(
+      `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt
+       FROM hrm_national_holidays
+       WHERE holiday_date BETWEEN $1::date AND $2::date`,
+      [tgtStart, tgtEnd]
+    );
+    holidayDates = new Set(holRes.rows.map((r) => r.dt));
+  } catch (e) {
+    // Tabel hari libur nasional opsional; lanjut tanpa data libur
+  }
+  const dayShiftCutiBersamaDates = new Set();
+  for (const dt of DAY_SHIFT_CUTI_BERSAMA_DATES) {
+    if (dt >= tgtStart && dt <= tgtEnd) {
+      holidayDates.add(dt);
+      dayShiftCutiBersamaDates.add(dt);
+    }
+  }
+
   const client = await pool.connect();
   let rowsUpserted = 0;
   let rowsPreserved = 0;
@@ -336,7 +363,7 @@ async function rolloverMonthSchedules(pool, { sourceMonth, targetMonth, forceOve
     await client.query('BEGIN');
 
     for (const [userId, userSrcRows] of rowsByUser.entries()) {
-      const pattern = detectEmployeePattern(userSrcRows, srcDays);
+      const pattern = detectEmployeePattern(userSrcRows, srcDays, holidayDates);
 
       for (let d = 1; d <= tgtDays; d++) {
         const dtIso = toIsoDate(tgt.year, tgt.month, d);
@@ -364,7 +391,11 @@ async function rolloverMonthSchedules(pool, { sourceMonth, targetMonth, forceOve
 
         const noteText =
           predictedCode === 'OFF'
-            ? `Hari Libur Terjadwal • ${rolloverTag}`
+            ? (dayShiftCutiBersamaDates.has(dtIso)
+                ? `Cuti Bersama Khusus Day Shift • ${rolloverTag}`
+                : holidayDates.has(dtIso)
+                  ? `Hari Libur Nasional • ${rolloverTag}`
+                  : `Hari Libur Terjadwal • ${rolloverTag}`)
             : `Shift Kerja ${predictedCode} • ${rolloverTag}`;
 
         await client.query(

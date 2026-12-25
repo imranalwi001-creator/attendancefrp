@@ -684,6 +684,11 @@ export async function initDb() {
       ALTER TABLE hrm_payroll_slips
       ADD COLUMN IF NOT EXISTS bpjs_kesehatan_keluarga_deduction BIGINT DEFAULT 0;
 
+      -- Potongan alpa bulan sebelumnya yang dibebankan ke periode berjalan (agar tidak hilang saat regenerate)
+      ALTER TABLE hrm_payroll_slips
+      ADD COLUMN IF NOT EXISTS arrears_absence_deduction BIGINT DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS arrears_absence_days INT DEFAULT 0;
+
       -- Overtime proof photo and Pimpinan forwarding
       ALTER TABLE hrm_overtime_records
       ADD COLUMN IF NOT EXISTS task_photo_url TEXT;

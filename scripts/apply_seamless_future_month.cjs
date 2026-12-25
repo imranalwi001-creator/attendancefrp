@@ -10,6 +10,9 @@ const pool = new Pool({
   database: process.env.DB_NAME || 'hrm_db',
 });
 
+// Cuti bersama khusus Day Shift (tanggal merah hanya untuk Day Shift)
+const DAY_SHIFT_CUTI_BERSAMA_DATES = ['2026-12-24'];
+
 // Master Shift Definitions
 const SHIFT_MAP = {
   DAY: {
@@ -124,6 +127,23 @@ async function generateFutureMonth(targetYear = 2026, targetMonth = 12) {
     const startStr = `${targetYear}-${monthStr}-01`;
     const endStr = `${targetYear}-${monthStr}-${String(daysInTargetMonth).padStart(2, '0')}`;
 
+    // Ambil daftar Tanggal Merah bulan target: Day Shift libur pada hari libur nasional
+    let holidayDates = new Set();
+    try {
+      const holRes = await pool.query(
+        `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt
+         FROM hrm_national_holidays
+         WHERE holiday_date BETWEEN $1::date AND $2::date`,
+        [startStr, endStr]
+      );
+      holidayDates = new Set(holRes.rows.map((r) => r.dt));
+    } catch (e) {
+      console.warn('⚠️ Tabel hrm_national_holidays tidak terbaca, lanjut tanpa data libur:', e.message);
+    }
+    for (const dt of DAY_SHIFT_CUTI_BERSAMA_DATES) {
+      if (dt >= startStr && dt <= endStr) holidayDates.add(dt);
+    }
+
     // Bersihkan jadwal lama untuk bulan ini jika ada
     await client.query(`
       DELETE FROM hrm_employee_schedules
@@ -171,10 +191,11 @@ async function generateFutureMonth(targetYear = 2026, targetMonth = 12) {
       let shiftMalamCount = 0;
 
       if (isDayOffice) {
-        // Pola kantor: Senin - Jumat = DAY, Sabtu & Minggu = OFF
+        // Pola kantor: Senin - Jumat = DAY, Sabtu, Minggu, & Tanggal Merah = OFF
         for (let day = 1; day <= daysInTargetMonth; day++) {
           const dayOfWeek = new Date(Date.UTC(targetYear, targetMonth - 1, day)).getUTCDay();
-          if (dayOfWeek === 0 || dayOfWeek === 6) {
+          const dateStr = `${targetYear}-${monthStr}-${String(day).padStart(2, '0')}`;
+          if (dayOfWeek === 0 || dayOfWeek === 6 || holidayDates.has(dateStr)) {
             shiftsTarget.push('OFF');
           } else {
             shiftsTarget.push('DAY');
@@ -244,6 +265,8 @@ async function generateFutureMonth(targetYear = 2026, targetMonth = 12) {
           const dateStr = `${targetYear}-${monthStr}-${String(day).padStart(2, '0')}`;
           const code = item.shifts[day - 1];
           const sInfo = SHIFT_MAP[code] || SHIFT_MAP.OFF;
+          const isHolidayOff = sInfo.isOff && holidayDates.has(dateStr);
+          const isCutiBersamaDayShift = sInfo.isOff && DAY_SHIFT_CUTI_BERSAMA_DATES.includes(dateStr);
 
           await client.query(`
             INSERT INTO hrm_employee_schedules (
@@ -261,7 +284,7 @@ async function generateFutureMonth(targetYear = 2026, targetMonth = 12) {
             sInfo.duration,
             sInfo.isNight,
             sInfo.isOff,
-            sInfo.isOff ? 'Hari Libur Terjadwal' : `Shift Kerja ${sInfo.code}`
+            isCutiBersamaDayShift ? 'Cuti Bersama Khusus Day Shift' : (isHolidayOff ? 'Libur Nasional (Tanggal Merah)' : (sInfo.isOff ? 'Hari Libur Terjadwal' : `Shift Kerja ${sInfo.code}`))
           ]);
           insertedRows++;
         }

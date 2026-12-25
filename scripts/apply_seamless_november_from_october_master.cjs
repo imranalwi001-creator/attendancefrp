@@ -10,6 +10,9 @@ const pool = new Pool({
   database: process.env.DB_NAME || 'hrm_db',
 });
 
+// Cuti bersama khusus Day Shift (tanggal merah hanya untuk Day Shift)
+const DAY_SHIFT_CUTI_BERSAMA_DATES = ['2026-12-24'];
+
 // Master Shift UUIDs
 const SHIFT_MAP = {
   DAY: {
@@ -112,6 +115,22 @@ async function runSeamlessRoster() {
       WHERE schedule_date >= '2026-11-01' AND schedule_date <= '2026-11-30';
     `);
 
+    // Ambil daftar Tanggal Merah November 2026: Day Shift libur pada hari libur nasional
+    let holidayDates = new Set();
+    try {
+      const holRes = await pool.query(
+        `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt
+         FROM hrm_national_holidays
+         WHERE holiday_date BETWEEN '2026-11-01' AND '2026-11-30'`
+      );
+      holidayDates = new Set(holRes.rows.map((r) => r.dt));
+    } catch (e) {
+      console.warn('⚠️ Tabel hrm_national_holidays tidak terbaca, lanjut tanpa data libur:', e.message);
+    }
+    for (const dt of DAY_SHIFT_CUTI_BERSAMA_DATES) {
+      if (dt >= '2026-11-01' && dt <= '2026-11-30') holidayDates.add(dt);
+    }
+
     const novCsvHeader = ['Nama Karyawan'];
     for (let d = 1; d <= 30; d++) {
       novCsvHeader.push(`Tgl ${d}`);
@@ -154,10 +173,11 @@ async function runSeamlessRoster() {
       let shiftMalamCount = 0;
 
       if (isDayOffice) {
-        // Pola kantor November 2026: Senin s/d Jumat = DAY, Sabtu & Minggu = OFF
+        // Pola kantor November 2026: Senin s/d Jumat = DAY, Sabtu, Minggu, & Tanggal Merah = OFF
         for (let day = 1; day <= 30; day++) {
           const dayOfWeek = new Date(Date.UTC(2026, 10, day)).getUTCDay();
-          if (dayOfWeek === 0 || dayOfWeek === 6) {
+          const dateStr = `2026-11-${String(day).padStart(2, '0')}`;
+          if (dayOfWeek === 0 || dayOfWeek === 6 || holidayDates.has(dateStr)) {
             shiftsNov.push('OFF');
           } else {
             shiftsNov.push('DAY');
@@ -202,6 +222,8 @@ async function runSeamlessRoster() {
           const dateStr = `2026-11-${String(day).padStart(2, '0')}`;
           const code = shiftsNov[day - 1];
           const sInfo = SHIFT_MAP[code] || SHIFT_MAP.OFF;
+          const isHolidayOff = sInfo.isOff && holidayDates.has(dateStr);
+          const isCutiBersamaDayShift = sInfo.isOff && DAY_SHIFT_CUTI_BERSAMA_DATES.includes(dateStr);
 
           await client.query(`
             INSERT INTO hrm_employee_schedules (
@@ -219,7 +241,7 @@ async function runSeamlessRoster() {
             sInfo.duration,
             sInfo.isNight,
             sInfo.isOff,
-            sInfo.isOff ? 'Hari Libur Terjadwal' : `Shift Kerja ${sInfo.code}`
+            isCutiBersamaDayShift ? 'Cuti Bersama Khusus Day Shift' : (isHolidayOff ? 'Libur Nasional (Tanggal Merah)' : (sInfo.isOff ? 'Hari Libur Terjadwal' : `Shift Kerja ${sInfo.code}`))
           ]);
           totalScheduleRows++;
         }

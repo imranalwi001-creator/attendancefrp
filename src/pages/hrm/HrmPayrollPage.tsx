@@ -82,6 +82,8 @@ import {
 } from 'lucide-react';
 import { HrmSpecialOctoberPayrollReport } from '@/components/hrm/HrmSpecialOctoberPayrollReport';
 import { HrmTimeSheetPdfModal, TimeSheetGroupOption } from '@/components/hrm/HrmTimeSheetPdfModal';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   HrmOvertimeArrearsPayrollTab,
   ArrearsRecapResponse,
@@ -1108,9 +1110,14 @@ export const HrmPayrollPage: React.FC = () => {
           bpjsKesehatan: Number(s.bpjs_kesehatan_deduction || 0),
           bpjsKetenagakerjaan: Number(s.bpjs_ketenagakerjaan_deduction || 0),
           pph21: 0,
-          otherDeductions: Number(s.bpjs_kesehatan_keluarga_deduction || 0) > 0
-            ? [{ name: 'BPJS Kesehatan Keluarga', amount: Number(s.bpjs_kesehatan_keluarga_deduction) }]
-            : [],
+          otherDeductions: [
+            ...(Number(s.bpjs_kesehatan_keluarga_deduction || 0) > 0
+              ? [{ name: 'BPJS Kesehatan Keluarga', amount: Number(s.bpjs_kesehatan_keluarga_deduction) }]
+              : []),
+            ...(Number(s.arrears_absence_deduction || 0) > 0
+              ? [{ name: `Potongan Alpa November 2026 (${Number(s.arrears_absence_days || 0)} Hari)`, amount: Number(s.arrears_absence_deduction) }]
+              : []),
+          ],
           totalDeductions: Number(s.total_deductions || 0),
           netSalary: Number(s.net_salary || 0),
           workingDays: 22,
@@ -1752,6 +1759,238 @@ export const HrmPayrollPage: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     toast({ title: 'Export Berhasil', description: 'Data payroll telah diunduh dalam format CSV.' });
+  };
+
+  const handleExportPdf = () => {
+    if (filteredSlips.length === 0) {
+      toast({ title: 'Tidak ada data', description: 'Tidak ada slip payroll untuk diekspor.', variant: 'destructive' });
+      return;
+    }
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const runAutoTable =
+        (typeof autoTable === 'function' ? autoTable : (autoTable as any)?.default) ||
+        (doc as any).autoTable;
+
+      const periodLabel =
+        filterSlipPeriod === 'all'
+          ? 'Semua Periode'
+          : periods.find((p) => p.id === filterSlipPeriod)?.periodLabel ||
+            filteredSlips[0]?.periodLabel ||
+            '-';
+      const groupLabel = filterSlipGroup === 'ALL' ? 'Semua Kelompok' : filterSlipGroup;
+
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text('PT. FAWWAZ RESKI PERWIRA', 14, 13);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.text('Tenaga Alih Daya & Operasional', 14, 18);
+      doc.setFontSize(11);
+      doc.setFont('helvetica', 'bold');
+      doc.text('LAPORAN REKAP PAYROLL / SLIP GAJI', 14, 26);
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(
+        `Periode: ${periodLabel}  |  Kelompok: ${groupLabel}  |  Status: ${
+          filterSlipStatus === 'all' ? 'Semua' : filterSlipStatus.toUpperCase()
+        }  |  Dicetak: ${new Date().toLocaleDateString('id-ID', {
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+        })}`,
+        14,
+        31
+      );
+      doc.text(`Total Slip: ${filteredSlips.length} karyawan`, 14, 36);
+
+      const headers = [
+        [
+          'No',
+          'NIP',
+          'Nama Karyawan',
+          'Jml HK',
+          'A',
+          'SK',
+          'I',
+          'CT',
+          'TOTAL TELAT (Mnt)',
+          'Gaji Pokok',
+          'Pesangon',
+          'Lembur',
+          'BPJS Kes 1%',
+          'BPJS Kes. Keluarga',
+          'BPJS TK 3%',
+          'Total Bruto',
+          'Pot. Alpa',
+          'Pot. Telat',
+          'Pot. Lain',
+          'Total Potongan',
+          'THP',
+          'Status',
+        ],
+      ];
+
+      const body = filteredSlips.map((sl, idx) => {
+        const l1 = timesheetAttSummary[sl.userId];
+        const pesangon = Number(sl.otherAllowances?.[0]?.amount || 0);
+        const bpjsKel = (sl.otherDeductions || []).find((d: any) =>
+          String(d?.name || '').toLowerCase().includes('keluarga')
+        );
+        const bpjsKelAmt = Number(bpjsKel?.amount || 0);
+        const potLain = (sl.otherDeductions || []).reduce(
+          (sum: number, d: any) => {
+            if (String(d?.name || '').toLowerCase().includes('keluarga')) return sum;
+            return sum + Number(d.amount || 0);
+          },
+          0
+        );
+        return [
+          idx + 1,
+          sl.userNip,
+          sl.userName,
+          l1 ? l1.totalHadir : '-',
+          l1 ? (l1.countA > 0 ? l1.countA : '-') : (Number(sl.absentCount || 0) > 0 ? sl.absentCount : '-'),
+          l1 ? (l1.countSK > 0 ? l1.countSK : '-') : '-',
+          l1 ? (l1.countI > 0 ? l1.countI : '-') : '-',
+          l1 ? (l1.countCT > 0 ? l1.countCT : '-') : '-',
+          sl.totalLateMinutes > 0 ? `${sl.totalLateMinutes}m` : '-',
+          `Rp ${Number(sl.baseSalary || 0).toLocaleString('id-ID')}`,
+          pesangon > 0 ? `Rp ${pesangon.toLocaleString('id-ID')}` : '-',
+          `Rp ${Number(sl.overtimePay || 0).toLocaleString('id-ID')}`,
+          Number(sl.bpjsKesehatan || 0) > 0
+            ? `Rp ${Number(sl.bpjsKesehatan).toLocaleString('id-ID')}`
+            : '-',
+          bpjsKelAmt > 0 ? `Rp ${bpjsKelAmt.toLocaleString('id-ID')}` : '-',
+          Number(sl.bpjsKetenagakerjaan || 0) > 0
+            ? `Rp ${Number(sl.bpjsKetenagakerjaan).toLocaleString('id-ID')}`
+            : '-',
+          `Rp ${Number(sl.grossIncome || 0).toLocaleString('id-ID')}`,
+          Number(sl.absenceDeduction || 0) > 0
+            ? `Rp ${Number(sl.absenceDeduction).toLocaleString('id-ID')}`
+            : '-',
+          Number(sl.lateDeduction || 0) > 0
+            ? `Rp ${Number(sl.lateDeduction).toLocaleString('id-ID')}`
+            : '-',
+          potLain > 0 ? `Rp ${potLain.toLocaleString('id-ID')}` : '-',
+          Number(sl.totalDeductions || 0) > 0
+            ? `Rp ${Number(sl.totalDeductions).toLocaleString('id-ID')}`
+            : '-',
+          `Rp ${Number(sl.netSalary || 0).toLocaleString('id-ID')}`,
+          String(sl.status || '').toUpperCase(),
+        ];
+      });
+
+      const totalBase = filteredSlips.reduce((s, sl) => s + Number(sl.baseSalary || 0), 0);
+      const totalOt = filteredSlips.reduce((s, sl) => s + Number(sl.overtimePay || 0), 0);
+      const totalGross = filteredSlips.reduce((s, sl) => s + Number(sl.grossIncome || 0), 0);
+      const totalAlpa = filteredSlips.reduce((s, sl) => s + Number(sl.absenceDeduction || 0), 0);
+      const totalLate = filteredSlips.reduce((s, sl) => s + Number(sl.lateDeduction || 0), 0);
+      const totalPotLain = filteredSlips.reduce(
+        (s, sl) =>
+          s +
+          (sl.otherDeductions || []).reduce(
+            (x: any, d: any) =>
+              String(d?.name || '').toLowerCase().includes('keluarga')
+                ? x
+                : x + Number(d.amount || 0),
+            0
+          ),
+        0
+      );
+      const totalPot = filteredSlips.reduce((s, sl) => s + Number(sl.totalDeductions || 0), 0);
+      const totalNet = filteredSlips.reduce((s, sl) => s + Number(sl.netSalary || 0), 0);
+      const totalJmlHk = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.totalHadir || 0), 0);
+      const totalA = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countA || 0), 0);
+      const totalSK = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countSK || 0), 0);
+      const totalI = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countI || 0), 0);
+      const totalCT = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countCT || 0), 0);
+      const totalLateMnt = filteredSlips.reduce((s, sl) => s + Number(sl.totalLateMinutes || 0), 0);
+      const totalPesangon = filteredSlips.reduce((s, sl) => s + Number(sl.otherAllowances?.[0]?.amount || 0), 0);
+      const totalBpjsKes = filteredSlips.reduce((s, sl) => s + Number(sl.bpjsKesehatan || 0), 0);
+      const totalBpjsKel = filteredSlips.reduce(
+        (s, sl) =>
+          s +
+          Number(
+            (sl.otherDeductions || []).find((d: any) =>
+              String(d?.name || '').toLowerCase().includes('keluarga')
+            )?.amount || 0
+          ),
+        0
+      );
+      const totalBpjsTk = filteredSlips.reduce((s, sl) => s + Number(sl.bpjsKetenagakerjaan || 0), 0);
+
+      body.push([
+        '',
+        'TOTAL',
+        `${filteredSlips.length} Karyawan`,
+        totalJmlHk > 0 ? totalJmlHk : '-',
+        totalA > 0 ? totalA : '-',
+        totalSK > 0 ? totalSK : '-',
+        totalI > 0 ? totalI : '-',
+        totalCT > 0 ? totalCT : '-',
+        totalLateMnt > 0 ? `${totalLateMnt}m` : '-',
+        `Rp ${totalBase.toLocaleString('id-ID')}`,
+        totalPesangon > 0 ? `Rp ${totalPesangon.toLocaleString('id-ID')}` : '-',
+        `Rp ${totalOt.toLocaleString('id-ID')}`,
+        totalBpjsKes > 0 ? `Rp ${totalBpjsKes.toLocaleString('id-ID')}` : '-',
+        totalBpjsKel > 0 ? `Rp ${totalBpjsKel.toLocaleString('id-ID')}` : '-',
+        totalBpjsTk > 0 ? `Rp ${totalBpjsTk.toLocaleString('id-ID')}` : '-',
+        `Rp ${totalGross.toLocaleString('id-ID')}`,
+        totalAlpa > 0 ? `Rp ${totalAlpa.toLocaleString('id-ID')}` : '-',
+        totalLate > 0 ? `Rp ${totalLate.toLocaleString('id-ID')}` : '-',
+        totalPotLain > 0 ? `Rp ${totalPotLain.toLocaleString('id-ID')}` : '-',
+        totalPot > 0 ? `Rp ${totalPot.toLocaleString('id-ID')}` : '-',
+        `Rp ${totalNet.toLocaleString('id-ID')}`,
+        '',
+      ]);
+
+      runAutoTable(doc, {
+        startY: 40,
+        head: headers,
+        body,
+        theme: 'grid',
+        styles: { fontSize: 6.5, cellPadding: 1.2, halign: 'center' },
+        headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255], fontStyle: 'bold' },
+        columnStyles: {
+          2: { halign: 'left', fontStyle: 'bold' },
+          3: { halign: 'center' },
+          4: { halign: 'center' },
+          5: { halign: 'center' },
+          6: { halign: 'center' },
+          7: { halign: 'center' },
+          8: { halign: 'center' },
+          9: { halign: 'right' },
+          10: { halign: 'right' },
+          11: { halign: 'right' },
+          12: { halign: 'right' },
+          13: { halign: 'right' },
+          14: { halign: 'right' },
+          15: { halign: 'right' },
+          16: { halign: 'right' },
+          17: { halign: 'right' },
+          18: { halign: 'right' },
+          19: { halign: 'right' },
+          20: { halign: 'right', fontStyle: 'bold' },
+        },
+        didDrawPage: (data: any) => {
+          const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : 1;
+          doc.setFontSize(7);
+          doc.text(
+            `Halaman ${data.pageNumber} dari ${pageCount}`,
+            doc.internal.pageSize.getWidth() - 30,
+            doc.internal.pageSize.getHeight() - 5
+          );
+        },
+      });
+
+      const safePeriod = String(periodLabel).replace(/[^a-zA-Z0-9]/g, '_');
+      doc.save(`Laporan_Payroll_FRP_${safePeriod}.pdf`);
+      toast({ title: 'Export PDF Berhasil', description: 'Laporan payroll telah diunduh dalam format PDF.' });
+    } catch (err: any) {
+      console.error('PDF Export Error:', err);
+      toast({ title: 'Gagal Export PDF', description: err?.message || 'Kesalahan sistem', variant: 'destructive' });
+    }
   };
 
   const openGroupSlips = (grp: FrpGroupKey) => {
@@ -2456,6 +2695,9 @@ export const HrmPayrollPage: React.FC = () => {
               </Button>
               <Button variant="outline" className="rounded-xl gap-1.5 text-xs h-9" onClick={handleExportCsv}>
                 <Download size={13} /> Export CSV
+              </Button>
+              <Button variant="outline" className="rounded-xl gap-1.5 text-xs h-9 border-rose-300 text-rose-700 hover:bg-rose-50" onClick={handleExportPdf}>
+                <FileText size={13} /> Export PDF
               </Button>
             </div>
           </div>
@@ -3463,6 +3705,9 @@ export const HrmPayrollPage: React.FC = () => {
           <div className="flex justify-end">
             <Button variant="outline" className="rounded-xl gap-2 text-xs border-border" onClick={handleExportCsv}>
               <Download size={13} /> Export Laporan CSV Lengkap
+            </Button>
+            <Button variant="outline" className="rounded-xl gap-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50" onClick={handleExportPdf}>
+              <FileText size={13} /> Export Laporan PDF
             </Button>
           </div>
         </div>

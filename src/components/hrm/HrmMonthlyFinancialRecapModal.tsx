@@ -501,7 +501,9 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
       const totalBpjs = bpjsTk + bpjsKes + bpjsKesKeluarga;
       const lateDeduction = authSlip ? Number(authSlip.late_deduction || 0) : 0;
       const alpaDeduction = authSlip ? Number(authSlip.absence_deduction || 0) : payCalc.alpaDeduction;
-      const otherDeduction = lateDeduction + alpaDeduction;
+      const arrearsAbsenceDeduction = authSlip ? Number(authSlip.arrears_absence_deduction || 0) : 0;
+      const arrearsAbsenceDays = authSlip ? Number(authSlip.arrears_absence_days || 0) : 0;
+      const otherDeduction = lateDeduction + alpaDeduction + arrearsAbsenceDeduction;
       const totalDeductions = authSlip ? Number(authSlip.total_deductions || 0) : (totalBpjs + otherDeduction);
       const netSalary = authSlip
         ? Number(authSlip.net_salary || 0)
@@ -548,6 +550,8 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         totalBpjs,
         lateDeduction,
         alpaDeduction,
+        arrearsAbsenceDeduction,
+        arrearsAbsenceDays,
         otherDeduction,
         totalDeductions,
         netSalary,
@@ -851,6 +855,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         'BPJS Kesehatan 1% (Rp)': item.bpjsKes,
         'Total Potongan BPJS (Rp)': item.totalBpjs,
         'Potongan Alpa (Rp)': item.alpaDeduction,
+        'Potongan Alpa November 2026 (Rp)': item.arrearsAbsenceDeduction,
         'Estimasi Gaji Bersih Realtime (Rp)': item.netSalary,
       }));
       sheet2Rows.push({
@@ -867,6 +872,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         'BPJS Kesehatan 1% (Rp)': employeeFinancialList.reduce((s, i) => s + i.bpjsKes, 0),
         'Total Potongan BPJS (Rp)': summary.totalBpjs,
         'Potongan Alpa (Rp)': summary.totalAlpaDed,
+        'Potongan Alpa November 2026 (Rp)': employeeFinancialList.reduce((s, i) => s + (i.arrearsAbsenceDeduction || 0), 0),
         'Estimasi Gaji Bersih Realtime (Rp)': summary.totalNetSal,
       });
       const ws2 = XLSX.utils.json_to_sheet(sheet2Rows);
@@ -974,13 +980,11 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         doc.setFontSize(7.5);
         doc.text(`Total Personil: ${employeeFinancialList.length} Orang | Rata-rata Hadir: ${summary.avgAttendanceRate}% | Rata-rata Disiplin: ${summary.avgPunctualityRate}% | Dicetak: ${todayStr}`, 14, 22);
 
-        const headers = [['No', 'NIP', 'Nama Karyawan', 'Divisi', 'Grup', 'Tepat Waktu', 'Telat (x)', 'Telat (m)', 'Cuti', 'Sakit', 'Izin', 'Alpa', '% Hadir']];
+        const headers = [['No', 'NIP', 'Nama Karyawan', 'Tepat Waktu', 'Telat (x)', 'Telat (m)', 'Cuti', 'Sakit', 'Izin', 'Alpa', '% Hadir']];
         const body = filteredList.map((i, idx) => [
           idx + 1,
           i.nip,
           i.name,
-          i.divisionName,
-          getOpGroupBadgeLabel(i.opGroup),
           i.tepatWaktuCount,
           i.telatCount > 0 ? `${i.telatCount}x` : '-',
           i.totalLateMinutes > 0 ? `${i.totalLateMinutes}m` : '-',
@@ -1000,7 +1004,6 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
           headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255], fontStyle: 'bold' },
           columnStyles: {
             2: { halign: 'left', fontStyle: 'bold' },
-            3: { halign: 'left' },
           },
           didDrawPage: (data: any) => {
             const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : (doc.internal as any)?.getNumberOfPages?.() || 1;
@@ -1015,15 +1018,13 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         doc.setFontSize(7.5);
         doc.text(`Total Realisasi: Rp ${summary.totalOtPay.toLocaleString('id-ID')} (${summary.totalOtHours} Jam • ${summary.totalSpklCount}x SPKL) • Tanggal Cetak: ${todayStr}`, 14, 22);
 
-        const headers = [['No', 'NIP', 'Nama Karyawan', 'Divisi', 'Grup', 'SPKL', 'Jam', 'Rincian Tanggal Lembur', 'Nominal Lembur (Rp)']];
+        const headers = [['No', 'NIP', 'Nama Karyawan', 'SPKL', 'Jam', 'Rincian Tanggal Lembur', 'Nominal Lembur (Rp)']];
         const body = filteredEmployees
           .filter((i) => i.monthOtHours > 0)
           .map((i, idx) => [
             idx + 1,
             i.nip,
             i.name,
-            i.divisionName,
-            getOpGroupBadgeLabel(i.opGroup),
             `${i.spklCount}x`,
             `${i.monthOtHours} Jam`,
             i.otDateDetails,
@@ -1033,8 +1034,6 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
           '',
           'TOTAL',
           `${summary.employeesWithOtCount} Karyawan Lembur`,
-          '',
-          '',
           `${summary.totalSpklCount}x`,
           `${summary.totalOtHours} Jam`,
           'Akumulasi Bulan Berjalan',
@@ -1050,7 +1049,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
           headStyles: { fillColor: [217, 119, 6], textColor: [255, 255, 255], fontStyle: 'bold' },
           columnStyles: {
             2: { fontStyle: 'bold' },
-            7: { fontSize: 6.5 },
+            5: { fontSize: 6.5 },
           },
           didDrawPage: (data: any) => {
             const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : (doc.internal as any)?.getNumberOfPages?.() || 1;
@@ -1067,50 +1066,91 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         const pdfOt = filteredList.reduce((s, i) => s + i.arrearsOtPay, 0);
         const pdfTk = filteredList.reduce((s, i) => s + i.bpjsTk, 0);
         const pdfKes = filteredList.reduce((s, i) => s + i.bpjsKes, 0);
-        const pdfAlpa = filteredList.reduce((s, i) => s + i.alpaDeduction, 0);
+        const pdfLateMinutes = filteredList.reduce((s, i) => s + i.totalLateMinutes, 0);
+        const pdfMangkir = filteredList.reduce((s, i) => s + i.alpaDeduction + i.arrearsAbsenceDeduction, 0);
+        const pdfTelat = filteredList.reduce((s, i) => s + i.lateDeduction, 0);
         const pdfNet = filteredList.reduce((s, i) => s + i.netSalary, 0);
         doc.text(`Lembur Bulan Mundur (N-1: ${summary.arrearsMonthLabel}) -> Dibayar di ${selectedMonthLabel} | Tetap: Rp 140rb/hk Tanpa Lembur & BPJS • Total THP: Rp ${pdfNet.toLocaleString('id-ID')}`, 14, 22);
 
-        const headers = [['No', 'NIP', 'Nama Karyawan', 'Divisi', 'Grup', 'Gaji Pokok', `Lembur ${summary.arrearsMonthShort} (N-1)`, 'BPJS TK 3%', 'BPJS Kes 1%', 'Pot. Alpa', 'Gaji Bersih (THP)']];
-        const body = filteredList.map((i, idx) => [
-          idx + 1,
-          i.nip,
-          i.name,
-          i.divisionName,
-          getOpGroupBadgeLabel(i.opGroup),
-          `Rp ${i.baseSalary.toLocaleString('id-ID')}`,
-          `Rp ${i.arrearsOtPay.toLocaleString('id-ID')}`,
-          `-Rp ${i.bpjsTk.toLocaleString('id-ID')}`,
-          `-Rp ${i.bpjsKes.toLocaleString('id-ID')}`,
-          i.alpaDeduction > 0 ? `-Rp ${i.alpaDeduction.toLocaleString('id-ID')}` : '-',
-          `Rp ${i.netSalary.toLocaleString('id-ID')}`,
-        ]);
-        body.push([
+        const pdfPesangon = filteredList.reduce((s, i) => s + i.pesangonAmount, 0);
+        const pdfKeluarga = filteredList.reduce((s, i) => s + i.bpjsKesKeluarga, 0);
+        const pdfTotalPot = filteredList.reduce((s, i) => s + i.totalDeductions, 0);
+        const isWismaPdf = selectedGroup === 'RUMAH TANGGA';
+
+        const headers: any[] = [['No', 'NIP', 'Nama Karyawan', 'Hari Kerja', 'A', 'SK', 'I', 'CT', 'TOTAL TELAT (Mnt)', 'Upah']];
+        if (!isWismaPdf) headers[0].push('Pesangon');
+        headers[0].push(`Lembur ${summary.arrearsMonthShort}`);
+        headers[0].push('BPJS Kes 1%');
+        if (!isWismaPdf) headers[0].push('BPJS Keluarga');
+        headers[0].push('BPJS TK 3%');
+        headers[0].push('Pot. Mangkir');
+        headers[0].push('POT. TELAT');
+        headers[0].push('Total Potongan');
+        headers[0].push('THP');
+
+        const body = filteredList.map((i, idx) => {
+          const l1 = timesheetAttSummary[i.userId];
+          const jmlHk = l1 ? l1.totalHadir : i.hadirCount;
+          const cntA = l1 ? l1.countA : i.alpaCount;
+          const cntSK = l1 ? l1.countSK : i.sakitCount;
+          const cntI = l1 ? l1.countI : i.izinCount;
+          const cntCT = l1 ? l1.countCT : i.cutiCount;
+          const row: any[] = [
+            idx + 1,
+            i.nip,
+            i.name,
+            jmlHk,
+            cntA > 0 ? cntA : '-',
+            cntSK > 0 ? cntSK : '-',
+            cntI > 0 ? cntI : '-',
+            cntCT > 0 ? cntCT : '-',
+            i.totalLateMinutes > 0 ? `${i.totalLateMinutes}m` : '-',
+            `Rp ${i.baseSalary.toLocaleString('id-ID')}`,
+          ];
+          if (!isWismaPdf) row.push(i.pesangonAmount > 0 ? `+Rp ${i.pesangonAmount.toLocaleString('id-ID')}` : '-');
+          row.push(i.arrearsOtPay > 0 ? `Rp ${i.arrearsOtPay.toLocaleString('id-ID')}` : 'Rp 0');
+          row.push(i.bpjsKes > 0 ? `-Rp ${i.bpjsKes.toLocaleString('id-ID')}` : '-');
+          if (!isWismaPdf) row.push(i.bpjsKesKeluarga > 0 ? `-Rp ${i.bpjsKesKeluarga.toLocaleString('id-ID')}` : '-');
+          row.push(i.bpjsTk > 0 ? `-Rp ${i.bpjsTk.toLocaleString('id-ID')}` : '-');
+          const mangkirDed = i.alpaDeduction + i.arrearsAbsenceDeduction;
+          row.push(mangkirDed > 0 ? `-Rp ${mangkirDed.toLocaleString('id-ID')}` : '-');
+          row.push(i.lateDeduction > 0 ? `-Rp ${i.lateDeduction.toLocaleString('id-ID')}` : '-');
+          row.push(i.totalDeductions > 0 ? `-Rp ${i.totalDeductions.toLocaleString('id-ID')}` : '-');
+          row.push(`Rp ${i.netSalary.toLocaleString('id-ID')}`);
+          return row;
+        });
+        const totalRow: any[] = [
           '',
           'TOTAL',
           `${filteredList.length} Karyawan`,
-          '',
-          '',
+          filteredList.reduce((s, i) => s + (timesheetAttSummary[i.userId]?.totalHadir ?? i.hadirCount), 0),
+          filteredList.reduce((s, i) => s + (timesheetAttSummary[i.userId]?.countA ?? i.alpaCount), 0),
+          filteredList.reduce((s, i) => s + (timesheetAttSummary[i.userId]?.countSK ?? i.sakitCount), 0),
+          filteredList.reduce((s, i) => s + (timesheetAttSummary[i.userId]?.countI ?? i.izinCount), 0),
+          filteredList.reduce((s, i) => s + (timesheetAttSummary[i.userId]?.countCT ?? i.cutiCount), 0),
+          pdfLateMinutes > 0 ? `${pdfLateMinutes}m` : '-',
           `Rp ${pdfBase.toLocaleString('id-ID')}`,
-          `Rp ${pdfOt.toLocaleString('id-ID')}`,
-          `-Rp ${pdfTk.toLocaleString('id-ID')}`,
-          `-Rp ${pdfKes.toLocaleString('id-ID')}`,
-          pdfAlpa > 0 ? `-Rp ${pdfAlpa.toLocaleString('id-ID')}` : '-',
-          `Rp ${pdfNet.toLocaleString('id-ID')}`,
-        ]);
+        ];
+        if (!isWismaPdf) totalRow.push(`+Rp ${pdfPesangon.toLocaleString('id-ID')}`);
+        totalRow.push(`Rp ${pdfOt.toLocaleString('id-ID')}`);
+        totalRow.push(`-Rp ${pdfKes.toLocaleString('id-ID')}`);
+        if (!isWismaPdf) totalRow.push(`-Rp ${pdfKeluarga.toLocaleString('id-ID')}`);
+        totalRow.push(`-Rp ${pdfTk.toLocaleString('id-ID')}`);
+        totalRow.push(pdfMangkir > 0 ? `-Rp ${pdfMangkir.toLocaleString('id-ID')}` : '-');
+        totalRow.push(pdfTelat > 0 ? `-Rp ${pdfTelat.toLocaleString('id-ID')}` : '-');
+        totalRow.push(`-Rp ${pdfTotalPot.toLocaleString('id-ID')}`);
+        totalRow.push(`Rp ${pdfNet.toLocaleString('id-ID')}`);
+        body.push(totalRow);
 
         runAutoTable(doc, {
           startY: 25,
           head: headers,
           body,
           theme: 'grid',
-          styles: { fontSize: 7, cellPadding: 1.5, halign: 'center' },
+          styles: { fontSize: 6.5, cellPadding: 1.2, halign: 'center' },
           headStyles: { fillColor: [16, 185, 129], textColor: [255, 255, 255], fontStyle: 'bold' },
           columnStyles: {
             2: { halign: 'left', fontStyle: 'bold' },
-            5: { halign: 'right' },
-            6: { halign: 'right' },
-            10: { halign: 'right', fontStyle: 'bold' },
           },
           didDrawPage: (data: any) => {
             const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : (doc.internal as any)?.getNumberOfPages?.() || 1;
@@ -1125,11 +1165,10 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         doc.setFontSize(7.5);
         doc.text(`Total Realisasi: Rp ${summary.totalOtPay.toLocaleString('id-ID')} • Budget Efektif: Rp 69.000.000 • Tanggal Cetak: ${todayStr}`, 14, 22);
 
-        const headers = [['No', 'Kelompok Resmi', 'Grup', 'Total Personil', 'Personil Lembur', 'Frekuensi SPKL', 'Total Jam', 'Total Nominal Lembur (Rp)', 'Rata-rata/Org']];
+        const headers = [['No', 'Kelompok Resmi', 'Total Personil', 'Personil Lembur', 'Frekuensi SPKL', 'Total Jam', 'Total Nominal Lembur (Rp)', 'Rata-rata/Org']];
         const body = filteredDivisions.map((d, idx) => [
           idx + 1,
           d.divisionName,
-          getOpGroupBadgeLabel(d.opGroup),
           d.totalEmployees,
           d.overtimeEmployeeCount,
           `${d.totalSpklCount}x`,
@@ -1140,7 +1179,6 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         body.push([
           '',
           'TOTAL',
-          '80 Personil Sah',
           employeeFinancialList.length,
           summary.employeesWithOtCount,
           `${summary.totalSpklCount}x`,
@@ -1158,8 +1196,8 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
           headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255], fontStyle: 'bold' },
           columnStyles: {
             1: { halign: 'left', fontStyle: 'bold' },
-            7: { halign: 'right', fontStyle: 'bold' },
-            8: { halign: 'right' },
+            6: { halign: 'right', fontStyle: 'bold' },
+            7: { halign: 'right' },
           },
           didDrawPage: (data: any) => {
             const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : (doc.internal as any)?.getNumberOfPages?.() || 1;

@@ -5509,6 +5509,8 @@ app.get('/api/payroll/my-slip', async (req, res) => {
     let bpjsTk = Number(row.bpjs_ketenagakerjaan_deduction || 0);
     let bpjsKes = Number(row.bpjs_kesehatan_deduction || 0);
     const bpjsKesKeluarga = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
+    const arrearsAbsenceDeduction = Number(row.arrears_absence_deduction || 0);
+    const arrearsAbsenceDays = Number(row.arrears_absence_days || 0);
     if (!bpjsTk || bpjsTk === 121351) bpjsTk = Math.round(upah * 0.03);
     if (!bpjsKes || bpjsKes === 40450) bpjsKes = Math.round(upah * 0.01);
 
@@ -5516,7 +5518,7 @@ app.get('/api/payroll/my-slip', async (req, res) => {
     const lateAmount = Number(row.late_deduction || 0);
     const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + lateAmount);
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + lateAmount + arrearsAbsenceDeduction);
     const netSalary = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (calculatedGross - totalDeductions);
@@ -5560,6 +5562,8 @@ app.get('/api/payroll/my-slip', async (req, res) => {
       bpjsKesAmount: bpjsKes,
       bpjsKesKeluargaLabel: 'BPJS Kesehatan Keluarga',
       bpjsKesKeluargaAmount: bpjsKesKeluarga,
+      arrearsAbsenceDeduction: arrearsAbsenceDeduction,
+      arrearsAbsenceDays: arrearsAbsenceDays,
       alpaDays: Number(row.alpa_days || 0),
       alpaRate: Number(row.alpa_rate || 0),
       alpaAmount: alpaAmount,
@@ -5568,6 +5572,7 @@ app.get('/api/payroll/my-slip', async (req, res) => {
         { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTk },
         { label: 'BPJS Kesehatan 1%', amount: bpjsKes },
         ...(bpjsKesKeluarga > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKeluarga }] : []),
+        ...(arrearsAbsenceDeduction > 0 ? [{ label: `Potongan Alpa Bulan Sebelumnya (${arrearsAbsenceDays} Hari)`, amount: arrearsAbsenceDeduction }] : []),
         { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaAmount }
       ],
       // HASIL
@@ -6484,6 +6489,14 @@ app.post('/api/attendances/clock-out', async (req, res) => {
         String(updatedAttendance.clock_in || '').slice(0, 5),
         String(time || updatedAttendance.clock_out || '').slice(0, 5)
       ).catch((aoErr) => console.warn('[Auto-OT PackingPlant/Paotere CheckOut Warn]:', aoErr.message));
+
+      // ⚡ AUTO-LEMBUR DAY SHIFT PADA CUTI BERSAMA/NATAL 24-25 DESEMBER 2026
+      await syncDayShiftHolidayAutoOvertime(
+        validUserId,
+        date || updatedAttendance.attendance_date,
+        String(updatedAttendance.clock_in || '').slice(0, 5),
+        String(time || updatedAttendance.clock_out || '').slice(0, 5)
+      ).catch((dsErr) => console.warn('[Auto-OT DayShift Holiday CheckOut Warn]:', dsErr.message));
     }
 
     // ─── 3. EMERGENCY POST-SHIFT OVERTIME (DINONAKTIFKAN SESUAI KEBIJAKAN MANAJEMEN PT FRP) ───
@@ -14740,6 +14753,8 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
     let bpjsTkVal = Number(row.bpjs_ketenagakerjaan_deduction || 0);
     let bpjsKesVal = Number(row.bpjs_kesehatan_deduction || 0);
     const bpjsKesKelVal = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
+    const arrearsAbsenceDeductionVal = Number(row.arrears_absence_deduction || 0);
+    const arrearsAbsenceDaysVal = Number(row.arrears_absence_days || 0);
     if (!bpjsTkVal || bpjsTkVal === 121351) bpjsTkVal = Math.round(upahVal * 0.03);
     if (!bpjsKesVal || bpjsKesVal === 40450) bpjsKesVal = Math.round(upahVal * 0.01);
 
@@ -14747,7 +14762,7 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
     const lateVal = Number(row.late_deduction || 0);
     const totDeductVal = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTkVal + bpjsKesVal + bpjsKesKelVal + alpaVal + lateVal);
+      : (bpjsTkVal + bpjsKesVal + bpjsKesKelVal + alpaVal + lateVal + arrearsAbsenceDeductionVal);
     const netVal = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (grossVal - totDeductVal);
@@ -14790,6 +14805,8 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
         bpjsKesAmount: bpjsKesVal,
         bpjsKesKeluargaLabel: 'BPJS Kesehatan Keluarga',
         bpjsKesKeluargaAmount: bpjsKesKelVal,
+        arrearsAbsenceDeduction: arrearsAbsenceDeductionVal,
+        arrearsAbsenceDays: arrearsAbsenceDaysVal,
         alpaDays: Number(row.alpa_days || 0),
         alpaRate: Number(row.alpa_rate || 155000),
         alpaAmount: alpaVal,
@@ -14798,6 +14815,7 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
           { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTkVal },
           { label: 'BPJS Kesehatan 1%', amount: bpjsKesVal },
           ...(bpjsKesKelVal > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKelVal }] : []),
+          ...(arrearsAbsenceDeductionVal > 0 ? [{ label: `Potongan Alpa Bulan Sebelumnya (${arrearsAbsenceDaysVal} Hari)`, amount: arrearsAbsenceDeductionVal }] : []),
           { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaVal }
         ],
         netSalary: netVal,
@@ -14882,12 +14900,13 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
     const bpjsTk = Number(row.bpjs_ketenagakerjaan_deduction || 0) || (upah === 4045050 ? 121352 : Math.round(upah * 0.03));
     const bpjsKes = Number(row.bpjs_kesehatan_deduction || 0) || (upah === 4045050 ? 40451 : Math.round(upah * 0.01));
     const bpjsKesKeluarga = Number(row.bpjs_kesehatan_keluarga_deduction || 0);
+    const arrearsAbsenceDeduction = Number(row.arrears_absence_deduction || 0);
     const alpaDays = Number(row.alpa_days || 0);
     const alpaRate = Number(row.alpa_rate || 155000);
     const alpaAmount = Number(row.absence_deduction || 0);
     const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount);
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + arrearsAbsenceDeduction);
     const netSalary = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (grossEarnings - totalDeductions);
@@ -18333,9 +18352,11 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
   if (!userId || !attDateStr || !clockOutStr) return;
 
   const profRes = await pool.query(`
-    SELECT p.id, p.nip, p.full_name, p.base_salary, d.name AS division_name
+    SELECT p.id, p.nip, p.full_name, d.name AS division_name,
+           COALESCE(sp.base_salary, 4045050) AS base_salary
     FROM hrm_profiles p
     LEFT JOIN hrm_divisions d ON d.id = p.division_id
+    LEFT JOIN hrm_payroll_salary_profiles sp ON sp.user_id = p.id
     WHERE p.id = $1 LIMIT 1
   `, [userId]);
   const emp = profRes.rows[0];
@@ -18403,7 +18424,7 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
         `UPDATE hrm_overtime_records SET
            start_time = $1::time,
            end_time = $2::time,
-           scheduled_end_time = $2::time,
+           scheduled_end_time = $2,
            duration_hours = $3,
            approved_hours = $3,
            rate_applied = $4,
@@ -18424,7 +18445,7 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
        duration_hours, approved_hours, task_description,
        rate_applied, compensation_amount, status,
        overtime_phase, approved_by_name, approval_notes, rate_multiplier, source
-     ) VALUES ($1, $2::date, $3::time, $4::time, $4::time, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
+     ) VALUES ($1, $2::date, $3::time, $4::time, $4, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
     [
       userId, attDateStr, otStart, otEnd,
       realHours, taskDesc,
@@ -18435,6 +18456,153 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
     ]
   );
   console.log(`[Auto-OT] ${emp.full_name} (${emp.nip}) ${attDateStr} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
+}
+
+// ⚡ AUTO-LEMBUR DAY SHIFT PADA CUTI BERSAMA & NATAL 24-25 DESEMBER 2026
+// Jika karyawan Day Shift tetap masuk pada tanggal merah tersebut, presensinya otomatis dihitung lembur 2.0x.
+const DAY_SHIFT_AUTO_OVERTIME_DATES = new Set(['2026-12-24', '2026-12-25']);
+// Cuti bersama khusus Day Shift (bukan hari libur nasional): Day Shift OFF, shift lain tetap normal.
+const DAY_SHIFT_CUTI_BERSAMA_DATES = new Set(['2026-12-24']);
+
+function normalizeHolidayDateKey(value) {
+  if (!value) return '';
+  if (typeof value === 'string') {
+    const m = value.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+    return '';
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, clockOutStr) {
+  if (!userId || !attDateStr || !clockOutStr) return;
+  const dateKey = normalizeHolidayDateKey(attDateStr);
+  if (!DAY_SHIFT_AUTO_OVERTIME_DATES.has(dateKey)) return;
+
+  const profRes = await pool.query(`
+    SELECT p.id, p.nip, p.full_name, p.overtime_eligible, p.operational_group,
+           d.name AS division_name, s.code AS shift_code, s.name AS shift_name,
+           COALESCE(sp.hourly_overtime_rate, 0) AS hourly_rate,
+           COALESCE(sp.base_salary, 4045050) AS base_salary
+    FROM hrm_profiles p
+    LEFT JOIN hrm_divisions d ON d.id = p.division_id
+    LEFT JOIN hrm_shifts s ON s.id = p.shift_id
+    LEFT JOIN hrm_payroll_salary_profiles sp ON sp.user_id = p.id
+    WHERE p.id = $1 LIMIT 1
+  `, [userId]);
+  const emp = profRes.rows[0];
+  if (!emp) return;
+
+  // Kecualikan 3 karyawan tetap non-lembur (Aslam, Samsi, Takdir)
+  if (isLeadershipSpecialFieldOfficer({ id: emp.id, nip: emp.nip, full_name: emp.full_name })) return;
+  const nipUp = String(emp.nip || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (nipUp === 'FRP07065' || nipUp === 'FR07066' || nipUp === 'FRP07046') return;
+
+  // Hanya karyawan Day Shift
+  let isDayShift = String(emp.shift_code || '').toUpperCase().startsWith('DAY') ||
+    String(emp.shift_name || '').toLowerCase().includes('day shift');
+  if (!isDayShift) {
+    const schedRes = await pool.query(
+      `SELECT shift_code, shift_name, notes FROM hrm_employee_schedules
+       WHERE user_id = $1 AND schedule_date = $2::date LIMIT 1`,
+      [userId, dateKey]
+    );
+    const sched = schedRes.rows[0];
+    const schedText = `${sched?.shift_code || ''} ${sched?.shift_name || ''} ${sched?.notes || ''}`.toLowerCase();
+    isDayShift = schedText.includes('day shift') || String(sched?.shift_code || '').toUpperCase() === 'DAY';
+  }
+  if (!isDayShift) return;
+
+  // Hanya personil resmi PT FRP yang berhak lembur (bukan admin/direksi/akun non-operasional)
+  if (!isOfficialFrEmployee(emp)) return;
+  const groupUp = String(emp.operational_group || '').toUpperCase();
+  const isEligible = emp.overtime_eligible === true || ['SHIPMENT', 'RUMAH TANGGA'].includes(groupUp);
+  if (!isEligible) return;
+
+  const parseHM = (str, fallback) => {
+    const clean = String(str || fallback || '07:30').slice(0, 5);
+    const [h, m] = clean.split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return 450;
+    if (h === 23 && m >= 58) return 1440;
+    return h * 60 + m;
+  };
+
+  const inMins = parseHM(clockInStr, '07:30');
+  const outMins = parseHM(clockOutStr, '16:30');
+  let diffMins = outMins - inMins;
+  if (diffMins < 0) diffMins += 1440;
+  const realHours = Math.min(16, Math.round((diffMins / 60) * 10) / 10);
+  if (realHours < 0.5) return;
+
+  const divUpper = String(emp.division_name || '').toUpperCase();
+  const isRumahTangga = groupUp === 'RUMAH TANGGA' || divUpper.includes('WISMA') || divUpper.includes('RUMAH TANGGA');
+  const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
+  const breakDed = (!isRumahTangga && !isTimbanganOrSegel && realHours > 1) ? 1 : 0;
+  const payHours = Math.max(0, realHours - breakDed) * 2.0;
+
+  const baseSalary = Number(emp.base_salary) > 0 ? Number(emp.base_salary) : 4045050;
+  const hourlyRate = Number(emp.hourly_rate) > 0 ? Math.round(Number(emp.hourly_rate)) : Math.round(baseSalary / 173);
+  const comp = Math.round(payHours * hourlyRate);
+  const rateMultiplier = 2.0;
+  const otStart = String(clockInStr || '07:30').slice(0, 5);
+  const otEnd = outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5);
+  const sourceTag = 'auto_day_shift_holiday';
+  const holidayLabel = dateKey === '2026-12-24' ? 'Cuti Bersama Khusus Day Shift' : 'Hari Raya Natal';
+  const taskDesc = `[TANGGAL MERAH] Lembur Otomatis Day Shift (${holidayLabel})`;
+  const approverName = 'Sistem Otomatis (Day Shift Tanggal Merah)';
+
+  // Anti-Duplicate Guard: cek jika sudah ada SPKL approved di tanggal yang sama
+  const existingRes = await pool.query(
+    `SELECT id, source FROM hrm_overtime_records
+     WHERE user_id = $1 AND date = $2::date AND status = 'approved'
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId, dateKey]
+  );
+
+  if (existingRes.rows.length > 0) {
+    const ex = existingRes.rows[0];
+    if (ex.source === sourceTag) {
+      await pool.query(
+        `UPDATE hrm_overtime_records SET
+           start_time = $1::time,
+           end_time = $2::time,
+           scheduled_end_time = $2,
+           duration_hours = $3,
+           approved_hours = $3,
+           rate_applied = $4,
+           compensation_amount = $5,
+           rate_multiplier = $6,
+           task_description = $7,
+           updated_at = NOW()
+         WHERE id = $8`,
+        [otStart, otEnd, realHours, hourlyRate, comp, rateMultiplier, taskDesc, ex.id]
+      );
+    }
+    return;
+  }
+
+  await pool.query(
+    `INSERT INTO hrm_overtime_records (
+       user_id, date, start_time, end_time, scheduled_end_time,
+       duration_hours, approved_hours, task_description,
+       rate_applied, compensation_amount, status,
+       overtime_phase, approved_by_name, approval_notes, rate_multiplier, source
+     ) VALUES ($1, $2::date, $3::time, $4::time, $4, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
+    [
+      userId, dateKey, otStart, otEnd,
+      realHours, taskDesc,
+      hourlyRate, comp,
+      approverName,
+      `Auto-lembur Day Shift pada ${holidayLabel}`,
+      rateMultiplier, sourceTag,
+    ]
+  );
+  console.log(`[Auto-OT DayShift] ${emp.full_name} (${emp.nip}) ${dateKey} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
 }
 
 // c) Presensi hari kemarin yang belum ditutup (isPastDate)
@@ -18719,6 +18887,14 @@ async function runAutoCloseCompliantAttendance() {
           String(effectiveEndStr || clockOutTime).slice(0, 5)
         ).catch((aoErr) => console.warn('[Auto-OT PackingPlant/Paotere AutoClose Warn]:', aoErr.message));
 
+        // ⚡ AUTO-LEMBUR DAY SHIFT PADA CUTI BERSAMA/NATAL 24-25 DESEMBER 2026
+        await syncDayShiftHolidayAutoOvertime(
+          row.user_id,
+          attDateStr,
+          String(row.clock_in || shiftStartStr).slice(0, 5),
+          String(effectiveEndStr || clockOutTime).slice(0, 5)
+        ).catch((dsErr) => console.warn('[Auto-OT DayShift Holiday AutoClose Warn]:', dsErr.message));
+
         // Kirim WhatsApp pemberitahuan santun
         if (row.phone) {
           const dateLabel = attDateStr;
@@ -18779,7 +18955,7 @@ async function runAutoMarkMangkirAttendance(targetDateStr = null) {
     const usersRes = await pool.query(`
       SELECT p.id, p.full_name, p.nip, p.email, p.phone, p.shift_id, p.is_face_enrolled,
              (p.face_embedding IS NOT NULL OR p.face_descriptor IS NOT NULL) as has_face,
-             s.name as shift_name, s.start_time as shift_start, s.end_time as shift_end, s.is_cross_day
+             s.code as shift_code, s.name as shift_name, s.start_time as shift_start, s.end_time as shift_end, s.is_cross_day
       FROM hrm_profiles p
       LEFT JOIN hrm_shifts s ON p.shift_id = s.id
       WHERE p.is_active = true 
@@ -18810,6 +18986,12 @@ async function runAutoMarkMangkirAttendance(targetDateStr = null) {
       // Jika karyawan memiliki jadwal OFF atau pada akhir pekan (Sabtu/Minggu) tidak dijadwalkan masuk, lewati (karyawan OFF)
       if (isScheduleOff || (isWeekend && (!hasSchedule || sched?.is_off))) {
         continue;
+      }
+
+      // Khusus cuti bersama Day Shift (24 Des 2026): Day Shift libur, jangan tandai mangkir
+      if (DAY_SHIFT_CUTI_BERSAMA_DATES.has(nowWitaDate)) {
+        const shiftIdentity = `${emp.shift_code || ''} ${emp.shift_name || ''} ${sched?.shift_code || ''} ${sched?.shift_name || ''}`.toUpperCase();
+        if (shiftIdentity.includes('DAY')) continue;
       }
 
       // 2. Periksa apakah sudah ada presensi pada tanggal tersebut

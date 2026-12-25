@@ -8,6 +8,9 @@ const pool = new Pool({
   database: process.env.DB_NAME || 'hrm_db',
 });
 
+// Cuti bersama khusus Day Shift (tanggal merah hanya untuk Day Shift)
+const DAY_SHIFT_CUTI_BERSAMA_DATES = ['2026-12-24'];
+
 // Master Shift UUIDs
 const SHIFT_MAP = {
   DAY: {
@@ -99,6 +102,22 @@ async function generateNovemberRoster() {
     `);
     console.log('🧹 Berhasil membersihkan draf jadwal November 2026 sebelumnya.');
 
+    // Ambil daftar Tanggal Merah November 2026: Day Shift libur pada hari libur nasional
+    let holidayDates = new Set();
+    try {
+      const holRes = await pool.query(
+        `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt
+         FROM hrm_national_holidays
+         WHERE holiday_date BETWEEN '2026-11-01' AND '2026-11-30'`
+      );
+      holidayDates = new Set(holRes.rows.map((r) => r.dt));
+    } catch (e) {
+      console.warn('⚠️ Tabel hrm_national_holidays tidak terbaca, lanjut tanpa data libur:', e.message);
+    }
+    for (const dt of DAY_SHIFT_CUTI_BERSAMA_DATES) {
+      if (dt >= '2026-11-01' && dt <= '2026-11-30') holidayDates.add(dt);
+    }
+
     // 3. Kelompokkan karyawan per area penempatan / pos untuk rotasi adil
     const areaGroups = {};
     for (const emp of employees) {
@@ -126,9 +145,11 @@ async function generateNovemberRoster() {
         for (let day = 1; day <= 30; day++) {
           const dateStr = `2026-11-${String(day).padStart(2, '0')}`;
           const dayOfWeek = new Date(Date.UTC(2026, 10, day)).getUTCDay(); // 0 = Minggu
+          const isHoliday = holidayDates.has(dateStr);
+          const isCutiBersamaDayShift = DAY_SHIFT_CUTI_BERSAMA_DATES.includes(dateStr);
 
-          // Hari Minggu (1, 8, 15, 22, 29 Nov) = OFF (Libur Mingguan), Senin - Sabtu = DAY SHIFT
-          const shiftInfo = (dayOfWeek === 0) ? SHIFT_MAP.OFF : SHIFT_MAP.DAY;
+          // Hari Minggu, Tanggal Merah, & Cuti Bersama khusus Day Shift = OFF, Senin - Sabtu lainnya = DAY SHIFT
+          const shiftInfo = (dayOfWeek === 0 || isHoliday) ? SHIFT_MAP.OFF : SHIFT_MAP.DAY;
 
           await client.query(`
             INSERT INTO hrm_employee_schedules (
@@ -146,7 +167,7 @@ async function generateNovemberRoster() {
             shiftInfo.duration,
             shiftInfo.isNight,
             shiftInfo.isOff,
-            shiftInfo.isOff ? 'Libur Mingguan (Non-Shift)' : 'Jadwal Reguler Day Shift'
+            shiftInfo.isOff ? (isCutiBersamaDayShift ? 'Cuti Bersama Khusus Day Shift' : (isHoliday ? 'Libur Nasional (Tanggal Merah)' : 'Libur Mingguan (Non-Shift)')) : 'Jadwal Reguler Day Shift'
           ]);
 
           totalSchedules++;
@@ -201,7 +222,7 @@ async function generateNovemberRoster() {
     await client.query('COMMIT');
     console.log(`✅ SUKSES BESAR! Jadwal Bulan November 2026 Berhasil Diterapkan ke Database:`);
     console.log(`   - Total Entri Jadwal: ${totalSchedules} jadwal (80 karyawan x 30 hari)`);
-    console.log(`   - 20 Karyawan Day Shift: Kerja Senin-Sabtu (07:30-16:30), Libur Minggu`);
+    console.log(`   - 20 Karyawan Day Shift: Kerja Senin-Sabtu (07:30-16:30), Libur Minggu & Tanggal Merah`);
     console.log(`   - 60 Karyawan Shift Bergilir: Rotasi Pagi (Shift I) -> Siang (Shift II) -> Malam (Shift III) -> Libur`);
 
   } catch (err) {
