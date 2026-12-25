@@ -18461,6 +18461,8 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
 // ⚡ AUTO-LEMBUR DAY SHIFT PADA CUTI BERSAMA & NATAL 24-25 DESEMBER 2026
 // Jika karyawan Day Shift tetap masuk pada tanggal merah tersebut, presensinya otomatis dihitung lembur 2.0x.
 const DAY_SHIFT_AUTO_OVERTIME_DATES = new Set(['2026-12-24', '2026-12-25']);
+// Hari libur nasional (25 Des 2026 - Hari Raya Natal): SEMUA karyawan resmi yang tetap masuk otomatis dihitung lembur 2.0x.
+const ALL_STAFF_HOLIDAY_AUTO_OVERTIME_DATES = new Set(['2026-12-25']);
 // Cuti bersama khusus Day Shift (bukan hari libur nasional): Day Shift OFF, shift lain tetap normal.
 const DAY_SHIFT_CUTI_BERSAMA_DATES = new Set(['2026-12-24']);
 
@@ -18498,15 +18500,15 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
   const emp = profRes.rows[0];
   if (!emp) return;
 
-  // Kecualikan 3 karyawan tetap non-lembur (Aslam, Samsi, Takdir)
+  // Kecualikan 3 karyawan tetap non-lembur (Aslam, Samsi, Takdir) — helper ini sudah menjaga nama Rusli/FR07066
   if (isLeadershipSpecialFieldOfficer({ id: emp.id, nip: emp.nip, full_name: emp.full_name })) return;
-  const nipUp = String(emp.nip || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (nipUp === 'FRP07065' || nipUp === 'FR07066' || nipUp === 'FRP07046') return;
 
-  // Hanya karyawan Day Shift
+  // Hari libur nasional (25 Des): berlaku untuk semua karyawan. Cuti bersama (24 Des): hanya Day Shift.
+  const isAllStaffHoliday = ALL_STAFF_HOLIDAY_AUTO_OVERTIME_DATES.has(dateKey);
+
   let isDayShift = String(emp.shift_code || '').toUpperCase().startsWith('DAY') ||
     String(emp.shift_name || '').toLowerCase().includes('day shift');
-  if (!isDayShift) {
+  if (!isDayShift && !isAllStaffHoliday) {
     const schedRes = await pool.query(
       `SELECT shift_code, shift_name, notes FROM hrm_employee_schedules
        WHERE user_id = $1 AND schedule_date = $2::date LIMIT 1`,
@@ -18516,7 +18518,7 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
     const schedText = `${sched?.shift_code || ''} ${sched?.shift_name || ''} ${sched?.notes || ''}`.toLowerCase();
     isDayShift = schedText.includes('day shift') || String(sched?.shift_code || '').toUpperCase() === 'DAY';
   }
-  if (!isDayShift) return;
+  if (!isDayShift && !isAllStaffHoliday) return;
 
   // Hanya personil resmi PT FRP yang berhak lembur (bukan admin/direksi/akun non-operasional)
   if (!isOfficialFrEmployee(emp)) return;
@@ -18551,10 +18553,14 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
   const rateMultiplier = 2.0;
   const otStart = String(clockInStr || '07:30').slice(0, 5);
   const otEnd = outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5);
-  const sourceTag = 'auto_day_shift_holiday';
   const holidayLabel = dateKey === '2026-12-24' ? 'Cuti Bersama Khusus Day Shift' : 'Hari Raya Natal';
-  const taskDesc = `[TANGGAL MERAH] Lembur Otomatis Day Shift (${holidayLabel})`;
-  const approverName = 'Sistem Otomatis (Day Shift Tanggal Merah)';
+  const sourceTag = isDayShift ? 'auto_day_shift_holiday' : 'auto_presensi_hari_raya';
+  const taskDesc = isDayShift
+    ? `[TANGGAL MERAH] Lembur Otomatis Day Shift (${holidayLabel})`
+    : `[TANGGAL MERAH] Lembur Otomatis Hari Libur Nasional (${holidayLabel})`;
+  const approverName = isDayShift
+    ? 'Sistem Otomatis (Day Shift Tanggal Merah)'
+    : 'Sistem Otomatis (Tanggal Merah Nasional)';
 
   // Anti-Duplicate Guard: cek jika sudah ada SPKL approved di tanggal yang sama
   const existingRes = await pool.query(
@@ -18598,11 +18604,13 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
       realHours, taskDesc,
       hourlyRate, comp,
       approverName,
-      `Auto-lembur Day Shift pada ${holidayLabel}`,
+      isDayShift
+        ? `Auto-lembur Day Shift pada ${holidayLabel}`
+        : `Auto-lembur Tanggal Merah: ${holidayLabel}`,
       rateMultiplier, sourceTag,
     ]
   );
-  console.log(`[Auto-OT DayShift] ${emp.full_name} (${emp.nip}) ${dateKey} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
+  console.log(`[Auto-OT${isDayShift ? ' DayShift' : ''}] ${emp.full_name} (${emp.nip}) ${dateKey} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
 }
 
 // c) Presensi hari kemarin yang belum ditutup (isPastDate)
