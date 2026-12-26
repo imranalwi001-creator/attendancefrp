@@ -65,6 +65,11 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   onMonthChange,
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
+  // Bulan data yang sedang tampil di tabel. Dipisah dari pilihan bulan agar pergantian bulan
+  // tidak menampilkan kedipan data kosong/A selama data bulan baru dimuat.
+  const [dataMonth, setDataMonth] = useState<string>(initialMonth);
+  const selectedMonthRef = useRef<string>(initialMonth);
+  const monthCacheRef = useRef<Record<string, { attendances: AttendanceRecord[]; overtimes: OvertimeRecord[]; schedules: any[] }>>({});
   const [selectedGroup, setSelectedGroup] = useState<'SHIPMENT' | 'RUMAH TANGGA' | 'ALL'>('SHIPMENT');
   const printAreaRef = useRef<HTMLDivElement>(null);
 
@@ -76,20 +81,59 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const [isFetchingData, setIsFetchingData] = useState<boolean>(false);
   const [lastSyncTimestamp, setLastSyncTimestamp] = useState<string>('');
 
-  // Sinkronisasi data awal dari props
+  // Sinkronisasi data dari props: gabung per id agar data bulan lain hasil fetch realtime
+  // (mis. November saat halaman monitoring masih mem-polling bulan berjalan) tidak tertimpa.
   React.useEffect(() => {
-    if (attendances && attendances.length > 0) setActiveAttendances(attendances);
+    if (attendances && attendances.length > 0) {
+      setActiveAttendances((prev) => {
+        const map = new Map(prev.map((a) => [a.id, a]));
+        attendances.forEach((a) => map.set(a.id, a));
+        return Array.from(map.values());
+      });
+    }
   }, [attendances]);
   React.useEffect(() => {
-    if (overtimes && overtimes.length > 0) setActiveOvertimes(overtimes);
+    if (overtimes && overtimes.length > 0) {
+      setActiveOvertimes((prev) => {
+        const map = new Map(prev.map((o) => [o.id, o]));
+        overtimes.forEach((o) => map.set(o.id, o));
+        return Array.from(map.values());
+      });
+    }
   }, [overtimes]);
   React.useEffect(() => {
-    if (leaves && leaves.length > 0) setActiveLeaves(leaves);
+    if (leaves && leaves.length > 0) {
+      setActiveLeaves((prev) => {
+        const map = new Map(prev.map((l) => [l.id, l]));
+        leaves.forEach((l) => map.set(l.id, l));
+        return Array.from(map.values());
+      });
+    }
   }, [leaves]);
 
-  // Fungsi Fetch Realtime Laporan Langsung ke Database PostgreSQL
-  const fetchLatestMatrixData = React.useCallback(async (targetMonth: string) => {
-    setIsFetchingData(true);
+  // Tampilkan data bulan dari cache secara instan (tanpa menunggu jaringan)
+  const applyCachedMonth = React.useCallback((targetMonth: string) => {
+    const cached = monthCacheRef.current[targetMonth];
+    if (!cached) return false;
+    setActiveAttendances(cached.attendances);
+    setActiveOvertimes(cached.overtimes);
+    setActiveSchedules(cached.schedules);
+    setDataMonth(targetMonth);
+    return true;
+  }, []);
+
+  // Ganti bulan aktif: langsung tampilkan dari cache bila tersedia, lalu segarkan di latar belakang
+  const handleMonthChange = React.useCallback((nextMonth: string) => {
+    if (!nextMonth) return;
+    selectedMonthRef.current = nextMonth;
+    setSelectedMonth(nextMonth);
+    applyCachedMonth(nextMonth);
+  }, [applyCachedMonth]);
+
+  // Fungsi Fetch Realtime Laporan Langsung ke Database PostgreSQL (dengan cache per bulan)
+  const fetchLatestMatrixData = React.useCallback(async (targetMonth: string, options?: { silent?: boolean }) => {
+    applyCachedMonth(targetMonth);
+    if (!options?.silent) setIsFetchingData(true);
     try {
       const [aRes, oRes, lRes, sRes] = await Promise.all([
         fetch(`/api/attendances?month=${targetMonth}&_t=${Date.now()}`),
@@ -97,50 +141,75 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         fetch(`/api/leaves?_t=${Date.now()}`),
         fetch(`/api/employee-schedules?month=${targetMonth}&_t=${Date.now()}`),
       ]);
+      const prevCache = monthCacheRef.current[targetMonth];
+      let nextAttendances = prevCache?.attendances;
+      let nextOvertimes = prevCache?.overtimes;
+      let nextSchedules = prevCache?.schedules;
       if (aRes.ok) {
         const aJson = await aRes.json();
-        if (aJson.success && Array.isArray(aJson.data)) {
-          setActiveAttendances(aJson.data);
-        }
+        if (aJson.success && Array.isArray(aJson.data)) nextAttendances = aJson.data;
       }
       if (oRes.ok) {
         const oJson = await oRes.json();
-        if (oJson.success && Array.isArray(oJson.data)) {
-          setActiveOvertimes(oJson.data);
-        }
+        if (oJson.success && Array.isArray(oJson.data)) nextOvertimes = oJson.data;
       }
       if (lRes.ok) {
         const lJson = await lRes.json();
         if (lJson.success && Array.isArray(lJson.data)) {
-          setActiveLeaves(lJson.data);
+          if (selectedMonthRef.current === targetMonth) setActiveLeaves(lJson.data);
         }
       }
       if (sRes.ok) {
         const sJson = await sRes.json();
-        if (sJson.success && Array.isArray(sJson.data)) {
-          setActiveSchedules(sJson.data);
+        if (sJson.success && Array.isArray(sJson.data)) nextSchedules = sJson.data;
+      }
+      if (nextAttendances && nextOvertimes && nextSchedules) {
+        monthCacheRef.current[targetMonth] = {
+          attendances: nextAttendances,
+          overtimes: nextOvertimes,
+          schedules: nextSchedules,
+        };
+        // Hanya terapkan ke tampilan jika pengguna masih berada di bulan ini
+        if (selectedMonthRef.current === targetMonth) {
+          setActiveAttendances(nextAttendances);
+          setActiveOvertimes(nextOvertimes);
+          setActiveSchedules(nextSchedules);
+          setDataMonth(targetMonth);
         }
       }
       setLastSyncTimestamp(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA');
     } catch (err) {
       console.warn('[Matrix Sync Warn]:', err);
     } finally {
-      setIsFetchingData(false);
+      if (!options?.silent) setIsFetchingData(false);
     }
-  }, []);
+  }, [applyCachedMonth]);
 
-  // Auto-fetch saat modal dibuka atau bulan diubah
+  // Auto-fetch saat modal dibuka atau bulan diubah + prefetch bulan sebelum/sesudahnya
   React.useEffect(() => {
-    if (open) {
-      fetchLatestMatrixData(selectedMonth);
+    if (!open) return;
+    selectedMonthRef.current = selectedMonth;
+    applyCachedMonth(selectedMonth);
+    fetchLatestMatrixData(selectedMonth);
+    const [y, m] = selectedMonth.split('-').map(Number);
+    if (y && m) {
+      const neighborMonths = [
+        new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7),
+        new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7),
+      ];
+      neighborMonths.forEach((ym) => {
+        if (ym && ym !== selectedMonth && !monthCacheRef.current[ym]) {
+          fetchLatestMatrixData(ym, { silent: true });
+        }
+      });
     }
-  }, [open, selectedMonth, fetchLatestMatrixData]);
+  }, [open, selectedMonth, applyCachedMonth, fetchLatestMatrixData]);
 
   // Event Listeners: Reaktif Otomatis begitu SPKL manual diterbitkan atau presensi berubah!
   React.useEffect(() => {
     const handleSyncEvent = () => {
       if (open) {
-        fetchLatestMatrixData(selectedMonth);
+        fetchLatestMatrixData(selectedMonthRef.current);
       }
     };
     window.addEventListener('hrm_overtime_updated', handleSyncEvent);
@@ -176,11 +245,14 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const [isSavingAtt, setIsSavingAtt] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
 
+  // Bulan yang ditampilkan di tabel (mengikuti data yang sudah siap, bukan pilihan bulan yang masih dimuat)
+  const viewMonth = dataMonth || selectedMonth;
+
   // Month & Day Meta
   const [yearNum, monthNum] = useMemo(() => {
-    const parts = selectedMonth.split('-').map(Number);
+    const parts = viewMonth.split('-').map(Number);
     return [parts[0] || new Date().getFullYear(), parts[1] || new Date().getMonth() + 1];
-  }, [selectedMonth]);
+  }, [viewMonth]);
 
   const monthLabel = useMemo(() => {
     return new Date(yearNum, monthNum - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }).toUpperCase();
@@ -269,7 +341,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         const aUserId = ((a as any).user_id || (a as any).userId || '').toString();
         const aName = ((a as any).userName || (a as any).user_name || '').toLowerCase().trim();
         const aDateStr = ((a as any).attendance_date_str || (a as any).attendance_date || (a as any).attendanceDate || (a as any).date || '').toString().slice(0, 10);
-        const inMonth = aDateStr.startsWith(selectedMonth);
+        const inMonth = aDateStr.startsWith(viewMonth);
         const matchesUser = (aUserId && empIdStr && aUserId === empIdStr) ||
           (empNipNorm && aNip && empNipNorm === aNip) ||
           (empNameNorm && aName && (empNameNorm === aName || (empNameNorm.includes('honnes') && aName.includes('honnes'))));
@@ -301,7 +373,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         const oNip = ((o as any).user_nip || (o as any).userNip || (o as any).nip || '').replace(/[\s.]/g, '').toUpperCase();
         const oUserId = ((o as any).user_id || (o as any).userId || '').toString();
         const oDateStr = ((o as any).date_str || (o as any).date || '').toString().slice(0, 10);
-        const inMonth = oDateStr.startsWith(selectedMonth);
+        const inMonth = oDateStr.startsWith(viewMonth);
         const isApp = (o.status || '').toLowerCase() === 'approved' || Boolean((o as any).assignedByAdmin || (o as any).isManualAdmin);
         return inMonth && isApp && (oUserId === empIdStr || (empNipNorm && oNip && empNipNorm === oNip));
       });
@@ -309,7 +381,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       // Baris 1: Presensi Harian (1 = Hadir, 0 = Off, A = Alfa/Mangkir, S = Sakit, I = Izin, CT = Cuti)
       const attendanceCells: { val: string; isHoliday: boolean; attRecord?: any; leaveRecord?: any }[] = [];
       let totalHariKerja = 0;
-      const isOctober2026 = selectedMonth === '2026-10';
+      const isOctober2026 = viewMonth === '2026-10';
 
       daysMeta.forEach((d) => {
         // A. Cek Cuti / Izin / Sakit Resmi Disahkan
@@ -659,7 +731,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         totalLemburPaid,
       };
     });
-  }, [targetEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, selectedMonth, daysMeta]);
+  }, [targetEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, viewMonth, daysMeta]);
 
   // Grand Totals for Bottom Row
   const grandTotals = useMemo(() => {
@@ -831,7 +903,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         window.dispatchEvent(new CustomEvent('hrm_overtime_updated'));
         window.dispatchEvent(new CustomEvent('hrm_data_updated'));
       }
-      fetchLatestMatrixData(selectedMonth);
+      fetchLatestMatrixData(viewMonth);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       toast.error(err.message || 'Gagal menyimpan catatan lembur');
@@ -1115,14 +1187,14 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     const ws = XLSX.utils.aoa_to_sheet(allSheet);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `Rekap_SPL_${selectedGroup}`);
-    XLSX.writeFile(wb, `Rekap_SPL_Matrix_${selectedGroup}_${selectedMonth}.xlsx`);
+    XLSX.writeFile(wb, `Rekap_SPL_Matrix_${selectedGroup}_${viewMonth}.xlsx`);
   };
 
   React.useEffect(() => {
     if (initialMonth && initialMonth !== selectedMonth) {
-      setSelectedMonth(initialMonth);
+      handleMonthChange(initialMonth);
     }
-  }, [initialMonth]);
+  }, [initialMonth, selectedMonth, handleMonthChange]);
 
   const innerContent = (
     <div className={embedded ? 'w-full rounded-2xl border border-border bg-card overflow-hidden shadow-xs' : ''}>
@@ -1178,7 +1250,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
             <input
               type="month"
               value={selectedMonth}
-              onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+              onChange={(e) => handleMonthChange(e.target.value)}
               className="h-9 px-2 text-xs rounded-xl border border-border bg-card font-mono font-bold"
             />
 
@@ -1324,7 +1396,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
                       {/* Absen Cells */}
                       {empBlock.attendanceCells.map((cell, dIdx) => {
                         const isWk = daysMeta[dIdx]?.isWeekend;
-                        const isOctober2026 = selectedMonth === '2026-10';
+                        const isOctober2026 = viewMonth === '2026-10';
                         return (
                           <td
                             key={`att-${empBlock.no}-${dIdx}`}
