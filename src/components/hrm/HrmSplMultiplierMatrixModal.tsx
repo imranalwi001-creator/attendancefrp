@@ -1190,11 +1190,19 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     XLSX.writeFile(wb, `Rekap_SPL_Matrix_${selectedGroup}_${viewMonth}.xlsx`);
   };
 
+  // Sinkronkan bulan hanya saat prop initialMonth dari halaman induk berubah (atau modal baru dibuka).
+  // Pilihan bulan oleh pengguna di dalam modal tidak boleh ditimpa balik oleh initialMonth.
+  const prevInitialMonthRef = useRef<string>(initialMonth);
+  const prevOpenRef = useRef<boolean>(open);
   React.useEffect(() => {
-    if (initialMonth && initialMonth !== selectedMonth) {
+    const initialChanged = Boolean(initialMonth) && initialMonth !== prevInitialMonthRef.current;
+    const justOpened = open && !prevOpenRef.current;
+    prevInitialMonthRef.current = initialMonth;
+    prevOpenRef.current = open;
+    if (initialMonth && (initialChanged || (justOpened && initialMonth !== selectedMonth))) {
       handleMonthChange(initialMonth);
     }
-  }, [initialMonth, selectedMonth, handleMonthChange]);
+  }, [open, initialMonth, selectedMonth, handleMonthChange]);
 
   const innerContent = (
     <div className={embedded ? 'w-full rounded-2xl border border-border bg-card overflow-hidden shadow-xs' : ''}>
