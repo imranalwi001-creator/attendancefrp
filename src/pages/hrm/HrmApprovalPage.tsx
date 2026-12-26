@@ -58,6 +58,15 @@ import { HrmEditLemburModal } from '@/components/hrm/superadmin/HrmEditLemburMod
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
+// Aturan PT FRP: pengganti hanya dilarang bertugas berturut-turut (D-1 / D+1),
+// boleh memakai orang yang sama di hari yang tidak berurutan.
+const isAdjacentDateStr = (a: string, b: string): boolean => {
+  const ta = new Date(`${String(a || '').slice(0, 10)}T00:00:00Z`).getTime();
+  const tb = new Date(`${String(b || '').slice(0, 10)}T00:00:00Z`).getTime();
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return false;
+  return Math.abs(ta - tb) === 86400000;
+};
+
 export const HrmApprovalPage: React.FC = () => {
   const { user } = useHrmAuth();
   const [searchParams] = useSearchParams();
@@ -610,12 +619,18 @@ export const HrmApprovalPage: React.FC = () => {
           return;
         }
 
-        // Anti-duplicate validation: 1 substitute = 1 day only
-        const chosenSubs = dailySlots.map((s) => selectedDailySubs[s.date]?.substituteId).filter(Boolean);
-        const uniqueSubs = new Set(chosenSubs);
-        if (uniqueSubs.size < chosenSubs.length) {
-          toast.error('Aturan Baku PT FRP: 1 Karyawan Pengganti Hanya Berlaku untuk 1 Hari Saja! Anda memilih karyawan yang sama di lebih dari 1 hari. Mohon pilih personil berbeda untuk tiap hari.');
-          return;
+        // Anti-berturut-turut validation: pengganti dilarang bertugas di hari bersebelahan (D-1 / D+1)
+        const sortedSlots = [...dailySlots].sort((a, b) => a.date.localeCompare(b.date));
+        for (let i = 1; i < sortedSlots.length; i++) {
+          const prevSlot = sortedSlots[i - 1];
+          const currSlot = sortedSlots[i];
+          const prevSubId = selectedDailySubs[prevSlot.date]?.substituteId;
+          const currSubId = selectedDailySubs[currSlot.date]?.substituteId;
+          if (prevSubId && currSubId && prevSubId === currSubId && isAdjacentDateStr(prevSlot.date, currSlot.date)) {
+            const subName = selectedDailySubs[currSlot.date]?.substituteName || 'Karyawan';
+            toast.error(`Aturan Baku PT FRP: ${subName} dilarang menjadi pengganti secara berturut-turut (${prevSlot.date} dan ${currSlot.date}). Pilih personil lain untuk salah satu hari.`);
+            return;
+          }
         }
 
         // Guard: Cek apakah ada personil yang berkonflik jadwal lembur bersebelahan
@@ -2751,10 +2766,10 @@ export const HrmApprovalPage: React.FC = () => {
                     <div>
                       <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
                         <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                        <span>Rotasi Pengganti Cuti Multi-Hari (1 Hari = 1 Orang Pengganti)</span>
+                        <span>Rotasi Pengganti Cuti Multi-Hari (Dilarang Berturut-Turut)</span>
                       </Label>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
-                        SOP PT FRP: Karyawan pengganti hanya berlaku 1 hari. Sistem telah menyiapkan {dailySlots.length} rekomendasi personil berbeda untuk tiap hari guna mencegah kelelahan dan meratakan lembur.
+                        SOP PT FRP: Pengganti dilarang bertugas di hari berturut-turut (D-1/D+1). Sistem menyiapkan {dailySlots.length} rekomendasi berbeda per hari; personil yang sama boleh dipakai lagi di hari yang tidak berurutan.
                       </p>
                     </div>
                     <Button
@@ -2787,7 +2802,7 @@ export const HrmApprovalPage: React.FC = () => {
                     {dailySlots.map((slot, sIdx) => {
                       const currentPick = selectedDailySubs[slot.date];
                       const hasConflict = dailySlots.some(
-                        (other) => other.date !== slot.date && selectedDailySubs[other.date]?.substituteId === currentPick?.substituteId && currentPick?.substituteId
+                        (other) => other.date !== slot.date && isAdjacentDateStr(other.date, slot.date) && selectedDailySubs[other.date]?.substituteId === currentPick?.substituteId && currentPick?.substituteId
                       );
 
                       return (
@@ -2862,19 +2877,19 @@ export const HrmApprovalPage: React.FC = () => {
                                   : slot.candidates;
 
                                 return filteredSlotCands.map((cand) => {
-                                  const isUsedOther = dailySlots.some(
-                                    (other) => other.date !== slot.date && selectedDailySubs[other.date]?.substituteId === cand.id
+                                  const isUsedAdjacent = dailySlots.some(
+                                    (other) => other.date !== slot.date && isAdjacentDateStr(other.date, slot.date) && selectedDailySubs[other.date]?.substituteId === cand.id
                                   );
                                   const isConsecutive = Boolean(cand.isConsecutiveConflict);
-                                  const isDisabled = isUsedOther || isConsecutive;
+                                  const isDisabled = isUsedAdjacent || isConsecutive;
                                   return (
                                     <option key={cand.id} value={cand.id} disabled={isDisabled}>
-                                      {isConsecutive ? '⛔ ' : isUsedOther ? '⚠️ ' : '⭐ '}
+                                      {isConsecutive ? '⛔ ' : isUsedAdjacent ? '⚠️ ' : '⭐ '}
                                       {cand.fullName || cand.name} ({cand.nip}) • {cand.categoryTitle}
                                       {isConsecutive
                                         ? ' [⛔ Dilarang: Bertugas di hari bersebelahan]'
-                                        : isUsedOther
-                                        ? ' [⚠️ Dipilih di Hari Lain]'
+                                        : isUsedAdjacent
+                                        ? ' [⚠️ Dipilih di Hari Bersebelahan]'
                                         : ` (Skor: ${cand.score}%)`}
                                     </option>
                                   );
@@ -2917,7 +2932,7 @@ export const HrmApprovalPage: React.FC = () => {
                           {hasConflict && (
                             <p className="text-[10px] text-destructive font-semibold mt-1.5 flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3 shrink-0" />
-                              Karyawan ini sudah dipilih di hari lain! Sesuai aturan, 1 karyawan hanya boleh menggantikan 1 hari saja.
+                              Karyawan ini sudah dipilih di hari bersebelahan (D-1/D+1)! Sesuai aturan, pengganti dilarang bertugas berturut-turut.
                             </p>
                           )}
                         </div>
