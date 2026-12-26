@@ -14440,6 +14440,7 @@ app.get('/api/timesheet/attendance-summary', async (req, res) => {
   try {
     const month = String(req.query.month || new Date().toISOString().slice(0, 7));
     const data = await buildTimesheetAttendanceSummary(pool, month);
+    res.set('Cache-Control', 'no-store');
     res.json({ success: true, data });
   } catch (err) {
     console.error('[TimesheetAttendanceSummary] Error:', err.message);

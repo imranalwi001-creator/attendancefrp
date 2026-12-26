@@ -1241,6 +1241,10 @@ async function generateBackendPayrollForPeriod(pool, period) {
   const attMap = {};
   for (const r of attRes.rows) attMap[r.user_id] = r;
 
+  // Ringkasan presensi resmi (sama dengan Lampiran II timesheet): termasuk alpa dari hari kerja lampau
+  // yang terjadwal masuk tetapi tanpa presensi/cuti/sakit/izin/off.
+  const timesheetAttSummary = await buildTimesheetAttendanceSummary(pool, targetPayrollMonth);
+
   const settingsRes = await pool.query('SELECT * FROM hrm_payroll_settings ORDER BY updated_at DESC LIMIT 1');
   const pSettings = settingsRes.rows[0] || {};
   const absenceRate = Number(pSettings.absence_deduction_per_day || 155000);
@@ -1269,7 +1273,7 @@ async function generateBackendPayrollForPeriod(pool, period) {
     const bpjsKes = isKaryawanTetap ? 0 : Math.round(baseSalary * 0.01);
     const bpjsTk = isKaryawanTetap ? 0 : Math.round(baseSalary * 0.03);
     const alpaDays = isKaryawanTetap
-      ? Number(attMap[emp.userId]?.weekday_alpa_days || 0)
+      ? Number(timesheetAttSummary?.byUserId?.[emp.userId]?.countA ?? attMap[emp.userId]?.weekday_alpa_days ?? 0)
       : Number(attMap[emp.userId]?.alpa_days || 0);
     const empAlpaRate = isKaryawanTetap ? KARYAWAN_TETAP_DAILY_RATE : absenceRate;
     const absenceDeduction = alpaDays * empAlpaRate;

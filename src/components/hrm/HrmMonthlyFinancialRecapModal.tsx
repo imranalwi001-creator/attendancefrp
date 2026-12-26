@@ -207,16 +207,28 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         }
       })
       .catch(() => {});
-    fetch(`/api/timesheet/attendance-summary?month=${encodeURIComponent(selectedMonth)}`)
-      .then((r) => r.json())
-      .then((res) => {
-        if (!cancelled && res?.success && res.data?.byUserId) {
-          setTimesheetAttSummary(res.data.byUserId);
-        }
-      })
-      .catch(() => {});
+    const loadAttendanceSummary = () => {
+      fetch(`/api/timesheet/attendance-summary?month=${encodeURIComponent(selectedMonth)}&_t=${Date.now()}`, { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((res) => {
+          if (!cancelled && res?.success && res.data?.byUserId) {
+            setTimesheetAttSummary(res.data.byUserId);
+          }
+        })
+        .catch(() => {});
+    };
+    loadAttendanceSummary();
+    const handleAttSync = () => {
+      if (!cancelled) loadAttendanceSummary();
+    };
+    window.addEventListener('hrm_attendance_updated', handleAttSync);
+    window.addEventListener('hrm_leave_updated', handleAttSync);
+    window.addEventListener('hrm_data_updated', handleAttSync);
     return () => {
       cancelled = true;
+      window.removeEventListener('hrm_attendance_updated', handleAttSync);
+      window.removeEventListener('hrm_leave_updated', handleAttSync);
+      window.removeEventListener('hrm_data_updated', handleAttSync);
     };
   }, [isOpen, nextPayrollMonth, selectedMonth]);
 
