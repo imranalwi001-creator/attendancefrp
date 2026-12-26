@@ -43,6 +43,7 @@ import {
   CalendarDays,
   Sparkles,
   Download,
+  RefreshCw,
 } from 'lucide-react';
 import { UserProfile, OvertimeRecord, AttendanceRecord, EmployeeSchedule, LeaveRequest, isOfficialFrEmployee, getEmployeeCategoryGroup } from '@/types/hrm';
 import {
@@ -116,6 +117,61 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
   const [livePayrollSlips, setLivePayrollSlips] = useState<any[]>([]);
   const [syncedNextArrears, setSyncedNextArrears] = useState<any>(null);
   const [syncedArrearsRecap, setSyncedArrearsRecap] = useState<any>(null);
+  const [regeneratingPayroll, setRegeneratingPayroll] = useState(false);
+
+  const refreshPayrollData = async () => {
+    const ts = Date.now();
+    const [perRes, slipRes] = await Promise.all([
+      fetch(`/api/payroll/periods?_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+      fetch(`/api/payroll/slips?_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+    ]);
+    if (perRes?.success && Array.isArray(perRes.data)) setLivePayrollPeriods(perRes.data);
+    if (slipRes?.success && Array.isArray(slipRes.data)) setLivePayrollSlips(slipRes.data);
+  };
+
+  // Periode gaji bulan terpilih + penanda perlu generate ulang (presensi berubah setelah slip dibuat)
+  const selectedPayrollPeriod = useMemo(() => {
+    const [selY, selM] = selectedMonth.split('-').map(Number);
+    return livePayrollPeriods.find((p: any) => Number(p.year) === selY && Number(p.month) === selM) || null;
+  }, [livePayrollPeriods, selectedMonth]);
+  const needsPayrollRegen = Boolean(
+    selectedPayrollPeriod?.needs_regeneration &&
+    String(selectedPayrollPeriod?.status) !== 'paid' &&
+    Number(selectedPayrollPeriod?.actual_slip_count || 0) > 0
+  );
+
+  const handleRegeneratePayroll = async () => {
+    if (!selectedPayrollPeriod || regeneratingPayroll) return;
+    setRegeneratingPayroll(true);
+    try {
+      const res = await fetch(`/api/payroll/periods/${selectedPayrollPeriod.id}/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => null);
+      if (!json?.success) throw new Error(json?.error || 'Gagal generate ulang slip');
+      await refreshPayrollData();
+      window.dispatchEvent(new CustomEvent('hrm_data_updated'));
+      toast.success(`Slip gaji ${selectedMonthLabel} berhasil disinkronkan ulang.`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Gagal generate ulang slip');
+    } finally {
+      setRegeneratingPayroll(false);
+    }
+  };
+
+  // Muat ulang periode & slip saat ada perubahan presensi (mis. admin mengedit presensi di tab lain)
+  useEffect(() => {
+    if (!isOpen) return;
+    const handler = () => { refreshPayrollData(); };
+    window.addEventListener('hrm_attendance_updated', handler);
+    window.addEventListener('hrm_leave_updated', handler);
+    return () => {
+      window.removeEventListener('hrm_attendance_updated', handler);
+      window.removeEventListener('hrm_leave_updated', handler);
+    };
+  }, [isOpen]);
 
   // Sinkronisasi prop initialOvertimes jika berubah
   useEffect(() => {
@@ -2082,6 +2138,27 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
 
           {/* TAB 4: REKAPITULASI PENGGAJIAN & REMUNERASI (SINKRON 1:1 DENGAN SLIP GAJI RESMI — TANPA PPH 21 & DIVISI) */}
           {activeTab === 'payroll_recap' && (
+            <>
+            {needsPayrollRegen && (
+              <div className="mb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 px-3 py-2">
+                <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                  <span>
+                    Presensi bulan {selectedMonthLabel} berubah setelah slip gaji dibuat. Rekap masih memakai potongan lama — klik <strong>Generate Ulang</strong> agar sinkron.
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleRegeneratePayroll}
+                  disabled={regeneratingPayroll}
+                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs h-7 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 mr-1 ${regeneratingPayroll ? 'animate-spin' : ''}`} />
+                  {regeneratingPayroll ? 'Menyinkronkan...' : 'Generate Ulang'}
+                </Button>
+              </div>
+            )}
             <div className="rounded-xl border border-border bg-card overflow-hidden">
               <div className="overflow-x-auto max-h-[48vh]">
                 <Table>
@@ -2217,6 +2294,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+            </>
           )}
 
           {/* TAB 5: REKAPAN PER KELOMPOK (3 KELOMPOK RESMI PT FRP — SINKRON SLIP GAJI) */}

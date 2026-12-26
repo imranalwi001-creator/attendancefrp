@@ -5342,13 +5342,20 @@ app.post('/api/payroll/settings', async (req, res) => {
 app.get('/api/payroll/periods', async (req, res) => {
   try {
     const result = await pool.query(`
-      SELECT p.*, 
-        COUNT(s.id) as actual_slip_count
+      SELECT p.*,
+        COUNT(s.id) as actual_slip_count,
+        CASE WHEN COUNT(s.id) > 0 AND COALESCE((
+          SELECT MAX(a.updated_at) FROM hrm_attendances a
+          WHERE EXTRACT(YEAR FROM a.attendance_date) = p.year
+            AND EXTRACT(MONTH FROM a.attendance_date) = p.month
+        ), 'epoch'::timestamptz) > COALESCE(MAX(s.updated_at), 'epoch'::timestamptz)
+        THEN true ELSE false END AS needs_regeneration
       FROM hrm_payroll_periods p
       LEFT JOIN hrm_payroll_slips s ON s.period_id = p.id
       GROUP BY p.id
       ORDER BY p.year DESC, p.month DESC
     `);
+    res.set('Cache-Control', 'no-store');
     res.json({ success: true, data: result.rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -17359,10 +17366,34 @@ async function enforceEphemeralPhotoRetention() {
 }
 
 // ─── ATTENDANCE MANUAL CORRECTION & CREATION API ────────────────────────────
+// Sinkronkan slip payroll periode yang sudah digenerate (dan belum dibayar) setelah presensi diubah admin.
+// Jika periode sudah 'paid', slip tidak diubah otomatis; rekap akan ditandai needs_regeneration untuk digenerate manual.
+async function autoSyncPayrollAfterAttendanceChange(pool, yearMonthKey) {
+  try {
+    if (!/^\d{4}-\d{2}$/.test(String(yearMonthKey || ''))) return null;
+    const [year, month] = String(yearMonthKey).split('-').map(Number);
+    const perRes = await pool.query(
+      'SELECT * FROM hrm_payroll_periods WHERE year = $1 AND month = $2 LIMIT 1',
+      [year, month]
+    );
+    const period = perRes.rows[0];
+    if (!period) return null;
+    if (String(period.status) === 'paid') return { synced: false, reason: 'period_paid' };
+    const slipCntRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM hrm_payroll_slips WHERE period_id = $1', [period.id]);
+    if (!slipCntRes.rows[0] || slipCntRes.rows[0].cnt === 0) return null;
+    await generateBackendPayrollForPeriod(pool, period);
+    console.log(`[PayrollAutoSync] Slip periode ${period.period_label} disinkronkan ulang otomatis setelah perubahan presensi.`);
+    return { synced: true, periodId: period.id };
+  } catch (e) {
+    console.error('[PayrollAutoSync] Gagal sinkron otomatis:', e.message);
+    return { synced: false, reason: 'error', error: e.message };
+  }
+}
+
 app.delete('/api/attendances/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const delRes = await pool.query('DELETE FROM hrm_attendances WHERE id = $1 RETURNING *', [id]);
+    const delRes = await pool.query(`DELETE FROM hrm_attendances WHERE id = $1 RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym`, [id]);
     if (delRes.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Data presensi tidak ditemukan' });
     }
@@ -17370,7 +17401,8 @@ app.delete('/api/attendances/:id', async (req, res) => {
     if (targetUserId) {
       await recalculateUserLeaveUsedDays(pool, targetUserId);
     }
-    res.json({ success: true, message: 'Data presensi berhasil dihapus', data: delRes.rows[0] });
+    const payrollSync = await autoSyncPayrollAfterAttendanceChange(pool, delRes.rows[0]._ym);
+    res.json({ success: true, message: 'Data presensi berhasil dihapus', data: delRes.rows[0], payroll_sync: payrollSync });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -17414,7 +17446,7 @@ app.put('/api/attendances/:id/manual-correct', async (req, res) => {
             is_perimeter_breached = false,
             updated_at = NOW()
         WHERE id = $4
-        RETURNING *;
+        RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
       `;
       const nonWorkingResult = await pool.query(nonWorkingQuery, [canonicalStatus, notes || null, defaultNote, id]);
       if (nonWorkingResult.rows.length === 0) {
@@ -17427,7 +17459,8 @@ app.put('/api/attendances/:id/manual-correct', async (req, res) => {
         await recalculateUserLeaveUsedDays(pool, targetUserId);
       }
 
-      return res.json({ success: true, data: nonWorkingResult.rows[0], message: `Presensi berhasil diubah menjadi ${canonicalStatus.toUpperCase()}` });
+      const payrollSync = await autoSyncPayrollAfterAttendanceChange(pool, nonWorkingResult.rows[0]._ym);
+      return res.json({ success: true, data: nonWorkingResult.rows[0], message: `Presensi berhasil diubah menjadi ${canonicalStatus.toUpperCase()}`, payroll_sync: payrollSync });
     }
 
     const cleanStatus = status || null;
@@ -17474,7 +17507,7 @@ app.put('/api/attendances/:id/manual-correct', async (req, res) => {
           is_perimeter_breached = false${extraShiftSql},
           updated_at = NOW()
       WHERE id = $5
-      RETURNING *;
+      RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
     `;
     const result = await pool.query(query, params);
     if (result.rows.length === 0) {
@@ -17487,7 +17520,8 @@ app.put('/api/attendances/:id/manual-correct', async (req, res) => {
       await recalculateUserLeaveUsedDays(pool, targetUserId);
     }
 
-    res.json({ success: true, data: result.rows[0] });
+    const payrollSync = await autoSyncPayrollAfterAttendanceChange(pool, result.rows[0]._ym);
+    res.json({ success: true, data: result.rows[0], payroll_sync: payrollSync });
   } catch (err) {
     console.error('Manual attendance correct error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -17551,12 +17585,12 @@ app.post('/api/attendances/manual-entry', async (req, res) => {
               is_perimeter_breached = false,
               updated_at = NOW()
           WHERE id = $6
-          RETURNING *;
+          RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
         `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes, existingManualAtt.rows[0].id])
       : await pool.query(`
           INSERT INTO hrm_attendances (user_id, attendance_date, status, clock_in, clock_out, notes, late_minutes, is_verified, is_locked, is_perimeter_breached, created_at, updated_at)
           VALUES ($1, $2, $3, $4, $5, $6, $7, true, false, false, NOW(), NOW())
-          RETURNING *;
+          RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
         `, [userId, attendanceDate, canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes]);
 
     // Otomatis sinkronisasi used_leave_days pada hrm_profiles secara realtime dari ledger & pengajuan
@@ -17564,7 +17598,8 @@ app.post('/api/attendances/manual-entry', async (req, res) => {
       await recalculateUserLeaveUsedDays(pool, userId);
     }
 
-    res.json({ success: true, data: result.rows[0] });
+    const payrollSync = await autoSyncPayrollAfterAttendanceChange(pool, result.rows[0]._ym);
+    res.json({ success: true, data: result.rows[0], payroll_sync: payrollSync });
   } catch (err) {
     console.error('Manual attendance entry error:', err);
     res.status(500).json({ success: false, error: err.message });
