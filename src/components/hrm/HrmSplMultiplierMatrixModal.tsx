@@ -698,7 +698,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       const empNip = ((emp.nip || '')).toUpperCase();
       const isTimbanganOrSegel = empDiv.includes('timbangan') || empDiv.includes('segel');
       const isRumahTangga = getEmployeeCategoryGroup(emp) === 'RUMAH TANGGA' || empDiv.includes('wisma') || empDiv.includes('rumah tangga');
-      const isMatchingOrIchtiar = empDiv.includes('matching') || empName.includes('ichtiar') || empName.includes('icthiar') || empNip.includes('7044') || empNip.includes('7047');
+      const isMatchingOrIchtiar = empDiv.includes('matching') || empName.includes('ichtiar') || empName.includes('icthiar') || empNip.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
       daysMeta.forEach((d) => {
         const schedOnDay = empSchedules.find((s) => (s.scheduleDate || s.schedule_date || '').slice(0, 10) === d.dateStr);
@@ -979,7 +979,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       const divName = (editTarget.employee.divisionName || (editTarget.employee as any).division_name || '').toLowerCase();
       const empName = (editTarget.employee.fullName || (editTarget.employee as any).full_name || (editTarget.employee as any).name || '').toLowerCase();
       const empNip = (editTarget.employee.nip || '').toUpperCase();
-      const isMatchingOrIchtiar = divName.includes('matching') || empName.includes('ichtiar') || empName.includes('icthiar') || empNip.includes('7044') || empNip.includes('7047');
+      const isMatchingOrIchtiar = divName.includes('matching') || empName.includes('ichtiar') || empName.includes('icthiar') || empNip.replace(/[^A-Z0-9]/g, '') === 'FR07044';
       const isTimbanganOrSegel = divName.includes('timbangan') || divName.includes('segel');
       const isRumahTangga = getEmployeeCategoryGroup(editTarget.employee) === 'RUMAH TANGGA' || divName.includes('wisma') || divName.includes('rumah tangga');
 

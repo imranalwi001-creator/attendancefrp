@@ -321,7 +321,7 @@ export const HrmManualLemburModal: React.FC<HrmManualLemburModalProps> = ({
   const divUpper = (selectedUser?.divisionName || '').toUpperCase();
   const nameLower = (selectedUser?.fullName || '').toLowerCase();
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
   // Apakah hari OFF (libur roster / tanggal merah / akhir pekan)
   const isDayOff = Boolean(userCurrentShift?.isOff || isWeekendHoliday);

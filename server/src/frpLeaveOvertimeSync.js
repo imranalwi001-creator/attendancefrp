@@ -811,7 +811,7 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
   const nipUpper = String(userNip || '').toUpperCase();
   const isRumahTangga = group === 'RUMAH TANGGA' || divUpper.includes('WISMA') || divUpper.includes('RUMAH TANGGA');
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
   let paidHours = 0;
   let totalBreakDeductionHours = 0;

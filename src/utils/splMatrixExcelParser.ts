@@ -146,8 +146,7 @@ function computeEffectiveHours(emp: UserProfile, duration: number, isHolidayOrRe
     divName.includes('matching') ||
     empName.includes('ichtiar') ||
     empName.includes('icthiar') ||
-    empNip.includes('7044') ||
-    empNip.includes('7047');
+    empNip.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
   if (isRumahTangga || isTimbanganOrSegel) {
     return duration;

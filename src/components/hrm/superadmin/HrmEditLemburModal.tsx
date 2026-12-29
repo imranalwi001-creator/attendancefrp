@@ -304,7 +304,7 @@ export const HrmEditLemburModal: React.FC<HrmEditLemburModalProps> = ({
   const nameLower = (record?.userName || (record as any)?.employeeName || '').toLowerCase();
   const nipUpper = (record?.userNip || (record as any)?.employeeNip || '').toUpperCase();
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
   const isDayOff = Boolean(isWeekendHoliday);
 

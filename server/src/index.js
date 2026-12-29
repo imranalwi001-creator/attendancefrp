@@ -9182,7 +9182,7 @@ async function assignReliefSubstituteHelper({
   const nameLower = String(reliefUser.full_name || '').toLowerCase();
   const nipUpper = String(reliefUser.nip || '').toUpperCase();
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+  const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
 
   let breakDed = 0;
   let payHours = 0;
@@ -12073,7 +12073,7 @@ app.post('/api/overtime', async (req, res) => {
     const nameLower = String(userProfile.full_name || '').toLowerCase();
     const nipUpper = String(userProfile.nip || '').toUpperCase();
     const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-    const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+    const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
     const descLower = String(taskDescription || '').toLowerCase();
     const isDayOff = Boolean(isHolidayOrWeekend || descLower.includes('[off]') || descLower.includes('libur roster') || descLower.includes('hari libur'));
 
@@ -12627,7 +12627,7 @@ app.put('/api/overtime/:id', async (req, res, next) => {
     const nameLower = String(ot.user_name || '').toLowerCase();
     const nipUpper = String(ot.user_nip || '').toUpperCase();
     const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-    const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.includes('7044') || nipUpper.includes('7047');
+    const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
     const descLower = String(finalDesc || '').toLowerCase();
     const isDayOff = Boolean(isHolidayOrWeekend || descLower.includes('[off]') || descLower.includes('libur roster') || descLower.includes('hari libur'));
 
