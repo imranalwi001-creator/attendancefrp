@@ -52,6 +52,181 @@ interface CellClickTarget {
   rowKey?: 'm15' | 'm2w' | 'm2r' | 'm3' | 'm4';
 }
 
+// Dialog input lembur dipisah sebagai komponen sendiri (memo) agar setiap ketikan
+// hanya merender ulang dialog kecil ini, bukan seluruh tabel matriks SPL.
+interface OvertimeCellDialogProps {
+  open: boolean;
+  target: CellClickTarget | null;
+  saving: boolean;
+  onClose: () => void;
+  onSave: (input: { hours: number; taskDesc: string; isHoliday: boolean }) => void;
+  onDelete: () => void;
+}
+
+const getDefaultSplTaskDesc = (multiplier: number, rowKey?: string) =>
+  multiplier === 1.5
+    ? 'Kelebihan Jam Shift Reguler (Jam ke-1)'
+    : rowKey === 'm2w'
+    ? 'Kelebihan Jam Shift Reguler (Jam ke-2 dst)'
+    : rowKey === 'm2r'
+    ? 'Tugas Pengganti Pos Resmi / Relief'
+    : rowKey === 'm3'
+    ? 'Lembur Hari Libur Resmi Jam Ke-8'
+    : 'Lembur Hari Libur Resmi Jam Ke-9+';
+
+const OvertimeCellDialog: React.FC<OvertimeCellDialogProps> = React.memo(({ open, target, saving, onClose, onSave, onDelete }) => {
+  const [hoursText, setHoursText] = useState<string>('1');
+  const [taskDesc, setTaskDesc] = useState<string>('');
+  const [isHoliday, setIsHoliday] = useState<boolean>(false);
+
+  React.useEffect(() => {
+    if (!open || !target) return;
+    const wkDay = new Date(`${target.dateStr}T00:00:00`).getDay();
+    const isWk = wkDay === 0 || wkDay === 6;
+    const existing = target.existingOt;
+    if (existing) {
+      const h = Number(
+        existing.durationHours ||
+          (existing as any).duration_hours ||
+          existing.approvedHours ||
+          (existing as any).approved_hours ||
+          (target.multiplier === 1.5 ? 1 : 2)
+      );
+      setHoursText(String(h));
+      setTaskDesc(
+        existing.taskDescription || (existing as any).task_description || getDefaultSplTaskDesc(target.multiplier, target.rowKey)
+      );
+      setIsHoliday(
+        Boolean(existing.isWeekendHoliday || (existing as any).is_weekend_holiday || target.rowKey === 'm2r' || isWk)
+      );
+    } else {
+      const h = target.multiplier === 1.5 ? 1 : target.rowKey === 'm2w' ? 2 : target.rowKey === 'm2r' ? 8 : 1;
+      setHoursText(String(h));
+      setTaskDesc(getDefaultSplTaskDesc(target.multiplier, target.rowKey));
+      setIsHoliday(target.rowKey === 'm2r' || isWk);
+    }
+  }, [open, target]);
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="max-w-md rounded-2xl p-6">
+        <DialogHeader>
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle className="text-sm md:text-base font-bold flex items-center gap-2">
+              <Clock size={16} className="text-indigo-600" />
+              {target?.existingOt ? 'Edit Jam Lembur' : 'Input Lembur Baru'}
+            </DialogTitle>
+            <Badge variant="outline" className="font-mono text-[10px] bg-indigo-50 text-indigo-700 border-indigo-200">
+              Baris {target?.rowKey === 'm15' ? '1.5x (Reguler)' : target?.rowKey === 'm2w' ? '2.0x (Reguler)' : target?.rowKey === 'm2r' ? '2.0x (Libur/Relief)' : target?.rowKey === 'm3' ? '3.0x' : '4.0x'}
+            </Badge>
+          </div>
+          <DialogDescription className="text-xs text-muted-foreground">
+            {target?.employee.fullName} ({target?.employee.nip}) • Tanggal: {target?.dateStr}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 py-2 text-xs">
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <div>
+              <Label className="text-xs font-semibold">Jam Lembur Riil (Fisik)</Label>
+              <Input
+                type="number"
+                step="0.5"
+                min="0"
+                max="24"
+                value={hoursText}
+                onChange={(e) => setHoursText(e.target.value)}
+                className="h-9 text-xs rounded-xl mt-1 font-mono font-bold"
+                placeholder="Contoh: 1 atau 2..."
+                autoFocus
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-semibold">Pengali Baris SPL (Terkunci)</Label>
+              <div className="h-9 px-3 mt-1 rounded-xl border border-border bg-muted/60 flex items-center justify-between text-xs font-mono font-bold text-foreground">
+                <span className="text-indigo-600 dark:text-indigo-400">
+                  {target?.multiplier}x
+                </span>
+                <Badge variant="secondary" className="text-[10px] py-0 px-1.5 font-sans font-medium">
+                  {target?.rowKey === 'm15'
+                    ? '1 Jam Pertama'
+                    : target?.rowKey === 'm2w'
+                    ? 'Jam Lanjutan'
+                    : target?.rowKey === 'm2r'
+                    ? 'Libur / Relief'
+                    : target?.rowKey === 'm3'
+                    ? 'Libur Jam Ke-8'
+                    : 'Libur Jam Ke-9+'}
+                </Badge>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <Label className="text-xs font-semibold">Uraian Tugas / Alasan Penugasan SPKL</Label>
+            <Input
+              type="text"
+              value={taskDesc}
+              onChange={(e) => setTaskDesc(e.target.value)}
+              placeholder="Contoh: Tugas Pengganti Pos Resmi untuk Amrin Amir..."
+              className="h-9 text-xs rounded-xl mt-1"
+            />
+          </div>
+
+          <div className="p-3 bg-muted/40 rounded-xl border border-border flex items-center justify-between">
+            <div>
+              <span className="font-semibold block text-xs">Jenis Hari Libur / Akhir Pekan</span>
+              <span className="text-[10px] text-muted-foreground">Aktifkan jika penugasan pada hari OFF atau tanggal merah</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={isHoliday}
+              onChange={(e) => setIsHoliday(e.target.checked)}
+              className="w-4 h-4 accent-primary rounded cursor-pointer"
+            />
+          </div>
+
+          {/* Info Standar Akumulasi Bulanan Rekap SPL */}
+          <div className="p-3 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-xl border border-indigo-200/60 dark:border-indigo-800/60 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-indigo-950 dark:text-indigo-200 text-xs">
+              <Info size={14} className="text-indigo-600 shrink-0" />
+              <span>Standar Rekapitulasi SPL PT FRP:</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Angka pada sel ini dicatat murni sebagai <strong>Jam Lembur Riil (Fisik)</strong> harian. Seluruh jam riil pada baris ini <strong>dijumlahkan dulu sebulan penuh</strong>, kemudian <strong>total rekapan sebulan tersebut dikalikan pengali {target?.multiplier}x</strong> di kolom rekapitulasi akhir, bukan dikalikan harian satu per satu.
+            </p>
+          </div>
+        </div>
+
+        <DialogFooter className="gap-2">
+          {target?.existingOt?.id && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={onDelete}
+              disabled={saving}
+              className="mr-auto rounded-xl text-xs gap-1"
+            >
+              <Trash2 size={13} /> Hapus
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={onClose} className="rounded-xl text-xs">
+            Batal
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => onSave({ hours: Number(hoursText) || 0, taskDesc, isHoliday })}
+            disabled={saving}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs gap-1 font-bold shadow-sm"
+          >
+            <Save size={13} /> Simpan &amp; Sinkronkan
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+});
+
 export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalProps> = ({
   open,
   onClose,
@@ -72,6 +247,9 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const monthCacheRef = useRef<Record<string, { attendances: AttendanceRecord[]; overtimes: OvertimeRecord[]; schedules: any[] }>>({});
   const [selectedGroup, setSelectedGroup] = useState<'SHIPMENT' | 'RUMAH TANGGA' | 'ALL'>('SHIPMENT');
   const printAreaRef = useRef<HTMLDivElement>(null);
+  // Saat dialog input lembur terbuka, tahan pembaruan data (polling/event) agar ketikan tidak tersendat.
+  const cellEditOpenRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
 
   // Local Reactive States for Live Synchronization
   const [activeAttendances, setActiveAttendances] = useState<AttendanceRecord[]>(attendances || []);
@@ -86,6 +264,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   React.useEffect(() => {
     if (attendances && attendances.length > 0) {
       setActiveAttendances((prev) => {
+        if (cellEditOpenRef.current) return prev;
         const map = new Map(prev.map((a) => [a.id, a]));
         attendances.forEach((a) => map.set(a.id, a));
         return Array.from(map.values());
@@ -95,6 +274,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   React.useEffect(() => {
     if (overtimes && overtimes.length > 0) {
       setActiveOvertimes((prev) => {
+        if (cellEditOpenRef.current) return prev;
         const map = new Map(prev.map((o) => [o.id, o]));
         overtimes.forEach((o) => map.set(o.id, o));
         return Array.from(map.values());
@@ -104,6 +284,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   React.useEffect(() => {
     if (leaves && leaves.length > 0) {
       setActiveLeaves((prev) => {
+        if (cellEditOpenRef.current) return prev;
         const map = new Map(prev.map((l) => [l.id, l]));
         leaves.forEach((l) => map.set(l.id, l));
         return Array.from(map.values());
@@ -156,7 +337,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       if (lRes.ok) {
         const lJson = await lRes.json();
         if (lJson.success && Array.isArray(lJson.data)) {
-          if (selectedMonthRef.current === targetMonth) setActiveLeaves(lJson.data);
+          if (selectedMonthRef.current === targetMonth && !cellEditOpenRef.current) setActiveLeaves(lJson.data);
         }
       }
       if (sRes.ok) {
@@ -171,10 +352,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         };
         // Hanya terapkan ke tampilan jika pengguna masih berada di bulan ini
         if (selectedMonthRef.current === targetMonth) {
-          setActiveAttendances(nextAttendances);
-          setActiveOvertimes(nextOvertimes);
-          setActiveSchedules(nextSchedules);
-          setDataMonth(targetMonth);
+          if (cellEditOpenRef.current) {
+            // Tunda agar input lembur yang sedang diketik tidak terputus render tabel
+            pendingRefreshRef.current = true;
+          } else {
+            setActiveAttendances(nextAttendances);
+            setActiveOvertimes(nextOvertimes);
+            setActiveSchedules(nextSchedules);
+            setDataMonth(targetMonth);
+          }
         }
       }
       setLastSyncTimestamp(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA');
@@ -225,11 +411,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   // Cell Editor Modal State
   const [cellEditOpen, setCellEditOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<CellClickTarget | null>(null);
-  const [inputRealHours, setInputRealHours] = useState<number>(8);
-  const [inputMultiplier, setInputMultiplier] = useState<number>(2.0);
-  const [inputTaskDesc, setInputTaskDesc] = useState<string>('Tugas Pengganti Pos / Lembur Resmi');
-  const [inputIsHoliday, setInputIsHoliday] = useState<boolean>(true);
   const [isSavingCell, setIsSavingCell] = useState(false);
+
+  React.useEffect(() => {
+    cellEditOpenRef.current = cellEditOpen;
+    if (!cellEditOpen && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      fetchLatestMatrixData(selectedMonthRef.current, { silent: true });
+    }
+  }, [cellEditOpen, fetchLatestMatrixData]);
 
   // Attendance Editor Modal State (Khusus Rekonsiliasi Pra-PWA Oktober 2026)
   const [attEditOpen, setAttEditOpen] = useState(false);
@@ -755,9 +945,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     rowKey?: 'm15' | 'm2w' | 'm2r' | 'm3' | 'm4'
   ) => {
     const dateStr = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(dayNumber).padStart(2, '0')}`;
-    const dt = new Date(yearNum, monthNum - 1, dayNumber);
-    const isWk = dt.getDay() === 0 || dt.getDay() === 6;
 
+    cellEditOpenRef.current = true;
     setEditTarget({
       employee,
       dateStr,
@@ -766,50 +955,17 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       existingOt,
       rowKey,
     });
-
-    if (existingOt) {
-      setInputRealHours(Number(existingOt.durationHours || (existingOt as any).duration_hours || existingOt.approvedHours || (existingOt as any).approved_hours || (multiplier === 1.5 ? 1 : 2)));
-      setInputMultiplier(Number(existingOt.rateMultiplier || (existingOt as any).rate_multiplier || multiplier));
-      setInputTaskDesc(existingOt.taskDescription || (existingOt as any).task_description || (
-        multiplier === 1.5
-          ? 'Kelebihan Jam Shift Reguler (Jam ke-1)'
-          : rowKey === 'm2w'
-          ? 'Kelebihan Jam Shift Reguler (Jam ke-2 dst)'
-          : rowKey === 'm2r'
-          ? 'Tugas Pengganti Pos Resmi / Relief'
-          : rowKey === 'm3'
-          ? 'Lembur Hari Libur Resmi Jam Ke-8'
-          : 'Lembur Hari Libur Resmi Jam Ke-9+'
-      ));
-      setInputIsHoliday(Boolean(existingOt.isWeekendHoliday || (existingOt as any).is_weekend_holiday || rowKey === 'm2r' || isWk));
-    } else {
-      setInputRealHours(multiplier === 1.5 ? 1 : rowKey === 'm2w' ? 2 : rowKey === 'm2r' ? 8 : 1);
-      setInputMultiplier(multiplier);
-      setInputTaskDesc(
-        multiplier === 1.5
-          ? 'Kelebihan Jam Shift Reguler (Jam ke-1)'
-          : rowKey === 'm2w'
-          ? 'Kelebihan Jam Shift Reguler (Jam ke-2 dst)'
-          : rowKey === 'm2r'
-          ? 'Tugas Pengganti Pos Resmi / Relief'
-          : rowKey === 'm3'
-          ? 'Lembur Hari Libur Resmi Jam Ke-8'
-          : 'Lembur Hari Libur Resmi Jam Ke-9+'
-      );
-      setInputIsHoliday(rowKey === 'm2r' || isWk);
-    }
-
     setCellEditOpen(true);
   };
 
   // Save / Sync Overtime Cell directly to PostgreSQL Database
-  const handleSaveCell = async () => {
+  const handleSaveCell = async (input: { hours: number; taskDesc: string; isHoliday: boolean }) => {
     if (!editTarget) return;
 
     try {
       setIsSavingCell(true);
-      const duration = Number(inputRealHours) || 0;
-      const mult = Number(inputMultiplier) || editTarget.multiplier || 2.0;
+      const duration = Number(input.hours) || 0;
+      const mult = Number(editTarget.multiplier) || 2.0;
 
       // Division Rules Sesuai Kebijakan Direksi & Operasional PT FRP:
       // 1. Matching & Ichtiar:
@@ -832,7 +988,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         // Rumah Tangga: Jam lembur sudah netto (dipotong istirahat), tanpa pemotongan ulang
         effectiveHours = duration;
       } else if (isMatchingOrIchtiar) {
-        if (inputIsHoliday || editTarget.rowKey === 'm2r') {
+        if (input.isHoliday || editTarget.rowKey === 'm2r') {
           effectiveHours = duration > 1 ? Math.max(0, duration - 1) : duration;
         } else {
           effectiveHours = duration > 6 ? Math.max(0, duration - 1) : duration;
@@ -841,7 +997,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         // Timbangan & Segel: TANPA POTONGAN ISTIRAHAT
         effectiveHours = duration;
       } else {
-        if (inputIsHoliday || editTarget.rowKey === 'm2r') {
+        if (input.isHoliday || editTarget.rowKey === 'm2r') {
           effectiveHours = duration > 1 ? Math.max(0, duration - 1) : duration;
         } else {
           effectiveHours = duration > 6 ? Math.max(0, duration - 1) : duration;
@@ -868,9 +1024,9 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         rateApplied: empHourlyRate,
         totalPay: compensationAmount,
         compensationAmount,
-        taskDescription: inputTaskDesc,
+        taskDescription: input.taskDesc,
         approvalNotes: finalApprovalNotes,
-        isWeekendHoliday: inputIsHoliday,
+        isWeekendHoliday: input.isHoliday,
         status: 'approved',
         paymentStatus: 'unpaid',
         isManualAdmin: true,
@@ -898,6 +1054,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         }
       }
 
+      cellEditOpenRef.current = false;
+      pendingRefreshRef.current = false;
       setCellEditOpen(false);
       setEditTarget(null);
       if (typeof window !== 'undefined') {
@@ -923,6 +1081,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       const res: any = await api.delete(`/overtime/${editTarget.existingOt.id}`);
       if (res?.success) {
         toast.success('Catatan lembur pada baris tersebut berhasil dihapus!');
+        cellEditOpenRef.current = false;
+        pendingRefreshRef.current = false;
         setCellEditOpen(false);
         setEditTarget(null);
         if (typeof window !== 'undefined') {
@@ -1634,123 +1794,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
           </div>
         </div>
 
-        {/* Inline Quick Cell Input & Sync Modal */}
-        <Dialog open={cellEditOpen} onOpenChange={setCellEditOpen}>
-          <DialogContent className="max-w-md rounded-2xl p-6">
-            <DialogHeader>
-              <div className="flex items-center justify-between gap-2">
-                <DialogTitle className="text-sm md:text-base font-bold flex items-center gap-2">
-                  <Clock size={16} className="text-indigo-600" />
-                  {editTarget?.existingOt ? 'Edit Jam Lembur' : 'Input Lembur Baru'}
-                </DialogTitle>
-                <Badge variant="outline" className="font-mono text-[10px] bg-indigo-50 text-indigo-700 border-indigo-200">
-                  Baris {editTarget?.rowKey === 'm15' ? '1.5x (Reguler)' : editTarget?.rowKey === 'm2w' ? '2.0x (Reguler)' : editTarget?.rowKey === 'm2r' ? '2.0x (Libur/Relief)' : editTarget?.rowKey === 'm3' ? '3.0x' : '4.0x'}
-                </Badge>
-              </div>
-              <DialogDescription className="text-xs text-muted-foreground">
-                {editTarget?.employee.fullName} ({editTarget?.employee.nip}) • Tanggal: {editTarget?.dateStr}
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-3 py-2 text-xs">
-              <div className="grid grid-cols-2 gap-3 items-center">
-                <div>
-                  <Label className="text-xs font-semibold">Jam Lembur Riil (Fisik)</Label>
-                  <Input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="24"
-                    value={inputRealHours}
-                    onChange={(e) => setInputRealHours(Number(e.target.value))}
-                    className="h-9 text-xs rounded-xl mt-1 font-mono font-bold"
-                    placeholder="Contoh: 1 atau 2..."
-                    autoFocus
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs font-semibold">Pengali Baris SPL (Terkunci)</Label>
-                  <div className="h-9 px-3 mt-1 rounded-xl border border-border bg-muted/60 flex items-center justify-between text-xs font-mono font-bold text-foreground">
-                    <span className="text-indigo-600 dark:text-indigo-400">
-                      {editTarget?.multiplier || inputMultiplier}x
-                    </span>
-                    <Badge variant="secondary" className="text-[10px] py-0 px-1.5 font-sans font-medium">
-                      {editTarget?.rowKey === 'm15'
-                        ? '1 Jam Pertama'
-                        : editTarget?.rowKey === 'm2w'
-                        ? 'Jam Lanjutan'
-                        : editTarget?.rowKey === 'm2r'
-                        ? 'Libur / Relief'
-                        : editTarget?.rowKey === 'm3'
-                        ? 'Libur Jam Ke-8'
-                        : 'Libur Jam Ke-9+'}
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <Label className="text-xs font-semibold">Uraian Tugas / Alasan Penugasan SPKL</Label>
-                <Input
-                  type="text"
-                  value={inputTaskDesc}
-                  onChange={(e) => setInputTaskDesc(e.target.value)}
-                  placeholder="Contoh: Tugas Pengganti Pos Resmi untuk Amrin Amir..."
-                  className="h-9 text-xs rounded-xl mt-1"
-                />
-              </div>
-
-              <div className="p-3 bg-muted/40 rounded-xl border border-border flex items-center justify-between">
-                <div>
-                  <span className="font-semibold block text-xs">Jenis Hari Libur / Akhir Pekan</span>
-                  <span className="text-[10px] text-muted-foreground">Aktifkan jika penugasan pada hari OFF atau tanggal merah</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={inputIsHoliday}
-                  onChange={(e) => setInputIsHoliday(e.target.checked)}
-                  className="w-4 h-4 accent-primary rounded cursor-pointer"
-                />
-              </div>
-
-              {/* Info Standar Akumulasi Bulanan Rekap SPL */}
-              <div className="p-3 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-xl border border-indigo-200/60 dark:border-indigo-800/60 space-y-1.5">
-                <div className="flex items-center gap-1.5 font-bold text-indigo-950 dark:text-indigo-200 text-xs">
-                  <Info size={14} className="text-indigo-600 shrink-0" />
-                  <span>Standar Rekapitulasi SPL PT FRP:</span>
-                </div>
-                <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  Angka pada sel ini dicatat murni sebagai <strong>Jam Lembur Riil (Fisik)</strong> harian. Seluruh jam riil pada baris ini <strong>dijumlahkan dulu sebulan penuh</strong>, kemudian <strong>total rekapan sebulan tersebut dikalikan pengali {(editTarget?.multiplier || inputMultiplier)}x</strong> di kolom rekapitulasi akhir, bukan dikalikan harian satu per satu.
-                </p>
-              </div>
-            </div>
-
-            <DialogFooter className="gap-2">
-              {editTarget?.existingOt?.id && (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={handleDeleteCell}
-                  disabled={isSavingCell}
-                  className="mr-auto rounded-xl text-xs gap-1"
-                >
-                  <Trash2 size={13} /> Hapus
-                </Button>
-              )}
-              <Button variant="outline" size="sm" onClick={() => setCellEditOpen(false)} className="rounded-xl text-xs">
-                Batal
-              </Button>
-              <Button
-                size="sm"
-                onClick={handleSaveCell}
-                disabled={isSavingCell}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs gap-1 font-bold shadow-sm"
-              >
-                <Save size={13} /> Simpan &amp; Sinkronkan
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {/* Inline Quick Cell Input & Sync Modal (`Dikompilasi terpisah agar ketikan tidak merender ulang tabel)`} */}
+        <OvertimeCellDialog
+          open={cellEditOpen}
+          target={editTarget}
+          saving={isSavingCell}
+          onClose={() => setCellEditOpen(false)}
+          onSave={handleSaveCell}
+          onDelete={handleDeleteCell}
+        />
 
 
         {/* Modal Dialog Edit Status Kehadiran (Khusus Pra-PWA Oktober 2026) */}
