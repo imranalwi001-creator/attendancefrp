@@ -875,6 +875,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         paymentStatus: 'unpaid',
         isManualAdmin: true,
         assignedByAdmin: true,
+        fromSplMatrix: true,
       };
 
       if (duration === 0 && editTarget.existingOt?.id) {

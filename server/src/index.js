@@ -11982,6 +11982,7 @@ app.post('/api/overtime', async (req, res) => {
     approvalNotes,
     adminId,
     adminName,
+    fromSplMatrix,
   } = req.body;
 
   if (!userId || !date || !startTime || !endTime) {
@@ -12267,7 +12268,8 @@ app.post('/api/overtime', async (req, res) => {
     const isOctober2026 = typeof date === 'string' && date.startsWith('2026-10');
 
     if (isAdminDirect && targetStatus === 'approved') {
-      if (userProfile.phone && !isOctober2026) {
+      // Khusus pengeditan lembur dari Matriks SPL: jangan kirim notifikasi WhatsApp ke karyawan.
+      if (userProfile.phone && !isOctober2026 && !fromSplMatrix) {
         const empWaMsg = `⏱️ *SURAT PERINTAH KERJA LEMBUR (SPKL) RESMI DITERBITKAN*\n\n` +
           `Halo *${userProfile.full_name}*,\n` +
           `Anda telah resmi ditugaskan lembur oleh *${finalApproverName}*:\n\n` +
