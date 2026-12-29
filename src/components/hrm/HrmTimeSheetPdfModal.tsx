@@ -93,6 +93,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   const [activeLeaves, setActiveLeaves] = useState<LeaveRequest[]>(leaves || []);
   const [activeSchedules, setActiveSchedules] = useState<any[]>([]);
   const [activeSalaryProfiles, setActiveSalaryProfiles] = useState<any[]>([]);
+  const [activeSlipsMap, setActiveSlipsMap] = useState<Record<string, any>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [isFetchingData, setIsFetchingData] = useState<boolean>(false);
 
@@ -173,6 +174,32 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       if (spJson?.success && Array.isArray(spJson.data)) {
         setActiveSalaryProfiles(spJson.data);
       }
+      // Slip gaji resmi periode terpilih (sumber kebenaran THP, pesangon, potongan alpa bulan mundur)
+      const [ymYear, ymMonth] = targetMonth.split('-').map(Number);
+      const perJson = await api
+        .get<{ success: boolean; data: any[] }>(`/payroll/periods?_t=${ts}`)
+        .catch(() => null);
+      const activePeriod = perJson?.success && Array.isArray(perJson.data)
+        ? perJson.data.find((p: any) => Number(p.month) === ymMonth && Number(p.year) === ymYear)
+        : null;
+      if (activePeriod?.id) {
+        const slipsJson = await api
+          .get<{ success: boolean; data: any[] }>(`/payroll/slips?periodId=${activePeriod.id}&_t=${ts}`)
+          .catch(() => null);
+        if (slipsJson?.success && Array.isArray(slipsJson.data)) {
+          const nextSlipsMap: Record<string, any> = {};
+          for (const sl of slipsJson.data) {
+            if (sl?.user_id) nextSlipsMap[String(sl.user_id)] = sl;
+            const slNip = String(sl?.employee_nip || '').replace(/[\s.]/g, '').toUpperCase();
+            if (slNip && !nextSlipsMap[`nip:${slNip}`]) nextSlipsMap[`nip:${slNip}`] = sl;
+          }
+          setActiveSlipsMap(nextSlipsMap);
+        } else {
+          setActiveSlipsMap({});
+        }
+      } else {
+        setActiveSlipsMap({});
+      }
       setLastSyncedAt(
         new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       );
@@ -190,11 +217,13 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     window.addEventListener('hrm_attendance_updated', onSync);
     window.addEventListener('hrm_overtime_updated', onSync);
     window.addEventListener('hrm_leave_updated', onSync);
+    window.addEventListener('hrm_payroll_updated', onSync);
     window.addEventListener('hrm_data_updated', onSync);
     return () => {
       window.removeEventListener('hrm_attendance_updated', onSync);
       window.removeEventListener('hrm_overtime_updated', onSync);
       window.removeEventListener('hrm_leave_updated', onSync);
+      window.removeEventListener('hrm_payroll_updated', onSync);
       window.removeEventListener('hrm_data_updated', onSync);
     };
   }, [open, selectedMonth, fetchLatestTimeSheetData]);
@@ -762,22 +791,45 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
 
       const rawBase = Number(sp?.base_salary || sp?.baseSalary || (emp as any)?.base_salary || (emp as any)?.baseSalary || 0);
       // 3 Karyawan Tetap (Aslam, Takdir, Samsi) WAJIB pakai tarif harian resmi: workdaysInMonth × Rp 140.000 (sinkron 100% dengan hrm_payroll_slips & frpPayrollCalculations.ts)
-      const baseSalary = isSpecialPermanent
+      const calculatedBaseSalary = isSpecialPermanent
         ? workdaysInMonth * KARYAWAN_TETAP_DAILY_RATE
         : (rawBase > 0 ? Math.round(rawBase) : STANDARD_BASE_SALARY);
 
-      const bpjsTk = isSpecialPermanent ? 0 : Math.round(baseSalary * 0.03);
-      const bpjsKes = isSpecialPermanent ? 0 : Math.round(baseSalary * 0.01);
+      // Prioritas 1: Slip Gaji resmi periode terpilih (hrm_payroll_slips) -> Lampiran II identik dengan Lampiran I
+      const authSlip = activeSlipsMap[empIdStr] || activeSlipsMap[`nip:${empNipNorm}`] || null;
+      const baseSalary = authSlip ? Number(authSlip.base_salary || 0) : calculatedBaseSalary;
+      // Pesangon (1/12 Upah Pokok) khusus Shipment (cash_with_salary); slip resmi menjadi acuan bila ada
+      const pesangonAmount = authSlip
+        ? Number(authSlip.pesangon_amount || 0)
+        : (empGroupCat === 'SHIPMENT' ? Math.round(baseSalary / 12) : 0);
+      const totalPayFinal = authSlip ? Number(authSlip.total_overtime_pay || 0) : totalPay;
+
+      const bpjsTk = authSlip
+        ? Number(authSlip.bpjs_ketenagakerjaan_deduction || 0)
+        : (isSpecialPermanent ? 0 : Math.round(baseSalary * 0.03));
+      const bpjsKes = authSlip
+        ? Number(authSlip.bpjs_kesehatan_deduction || 0) + Number(authSlip.bpjs_kesehatan_keluarga_deduction || 0)
+        : (isSpecialPermanent ? 0 : Math.round(baseSalary * 0.01));
       // Potongan Keterlambatan (Rp 1.000/menit) HANYA aktif untuk 3 Karyawan Tetap (Aslam, Takdir, Samsi). Shipment & Rumah Tangga = 0 (kolom tetap tampil tapi kosong '-').
-      const lateDeduction = isSpecialPermanent ? billableLateMinutes * 1000 : 0;
+      const lateDeduction = authSlip
+        ? Number(authSlip.late_deduction || 0)
+        : (isSpecialPermanent ? billableLateMinutes * 1000 : 0);
       // Divisi Makassar belum terdaftar presensi -> Potongan Alpa = Rp 0
-      const alpaDeduction = isMakassarUnregistered
-        ? 0
-        : isSpecialPermanent
-          ? countA * KARYAWAN_TETAP_DAILY_RATE
-          : countA * absenceRate;
-      const totalPotongan = bpjsTk + bpjsKes + lateDeduction + alpaDeduction;
-      const gajiBersih = Math.max(0, baseSalary + totalPay - totalPotongan);
+      const alpaDeduction = authSlip
+        ? Number(authSlip.absence_deduction || 0)
+        : (isMakassarUnregistered
+            ? 0
+            : isSpecialPermanent
+              ? countA * KARYAWAN_TETAP_DAILY_RATE
+              : countA * absenceRate);
+      // Potongan alpa bulan mundur (N-1) yang ditagihkan pada slip gaji periode berjalan
+      const arrearsAbsenceDeduction = authSlip ? Number(authSlip.arrears_absence_deduction || 0) : 0;
+      const totalPotongan = authSlip
+        ? Number(authSlip.total_deductions || 0)
+        : (bpjsTk + bpjsKes + lateDeduction + alpaDeduction + arrearsAbsenceDeduction);
+      const gajiBersih = authSlip
+        ? Number(authSlip.net_salary || 0)
+        : Math.max(0, baseSalary + pesangonAmount + totalPayFinal - totalPotongan);
 
       // Default shift pattern name
       const shiftPattern = isSpecialPermanent
@@ -811,17 +863,19 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         realHours: finalRealHours,
         paidHours: finalPaidHours,
         tarifLembur: empHourlyRate,
-        totalUpahLembur: totalPay,
+        totalUpahLembur: totalPayFinal,
         baseSalary,
+        pesangonAmount,
         bpjsTk,
         bpjsKes,
         lateDeduction,
         alpaDeduction,
+        arrearsAbsenceDeduction,
         totalPotongan,
         gajiBersih,
       };
     });
-  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeArrearsOvertimes, arrearsRecapMap, activeSchedules, activeSalaryProfiles, getLiveSalaryProfile, selectedMonth, arrearsMonth, daysMeta, overtimeLimitsMap]);
+  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeArrearsOvertimes, arrearsRecapMap, activeSchedules, activeSalaryProfiles, activeSlipsMap, getLiveSalaryProfile, selectedMonth, arrearsMonth, daysMeta, overtimeLimitsMap]);
 
   // Rows filtered by selectedGroup with sequential numbering 1..N
   const timeSheetRows = useMemo(() => {
@@ -857,10 +911,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         acc.paidHours += r.paidHours;
         acc.upahLembur += r.totalUpahLembur;
         acc.baseSalary += r.baseSalary;
+        acc.pesangon += r.pesangonAmount;
         acc.bpjsTk += r.bpjsTk;
         acc.bpjsKes += r.bpjsKes;
         acc.lateDeduction += r.lateDeduction;
         acc.alpaDeduction += r.alpaDeduction;
+        acc.arrearsAbsence += r.arrearsAbsenceDeduction;
         acc.totalPotongan += r.totalPotongan;
         acc.gajiBersih += r.gajiBersih;
         return acc;
@@ -876,10 +932,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         paidHours: 0,
         upahLembur: 0,
         baseSalary: 0,
+        pesangon: 0,
         bpjsTk: 0,
         bpjsKes: 0,
         lateDeduction: 0,
         alpaDeduction: 0,
+        arrearsAbsence: 0,
         totalPotongan: 0,
         gajiBersih: 0,
       }
@@ -892,7 +950,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   // Khusus Shipment & Rumah Tangga, POT. TELAT dibiarkan kosong ('-' / Rp 0), sedangkan Karyawan Tetap terisi Rp 1.000/mnt.
   const showLateColumn = true;
   const showBpjsColumns = selectedGroup !== 'KARYAWAN TETAP';
-  const salaryGroupColSpan = 1 + (showBpjsColumns ? 2 : 0) + 2 + 3; // Gaji Pokok + [BPJS TK, BPJS Kes] + Total Telat + Pot. Telat + Pot. Alpa + Total Potongan + Gaji Bersih
+  const salaryGroupColSpan = 2 + (showBpjsColumns ? 2 : 0) + 2 + 4; // Gaji Pokok + Pesangon + [BPJS TK, BPJS Kes] + Total Telat + Pot. Telat + Pot. Alpa + Pot. Alpa Mundur + Total Potongan + Gaji Bersih
 
   // Print Handler
   const handlePrint = () => {
@@ -1022,10 +1080,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         acc.paidHours += r.paidHours;
         acc.upahLembur += r.totalUpahLembur;
         acc.baseSalary += r.baseSalary;
+        acc.pesangon += r.pesangonAmount;
         acc.bpjsTk += r.bpjsTk;
         acc.bpjsKes += r.bpjsKes;
         acc.lateDeduction += r.lateDeduction;
         acc.alpaDeduction += r.alpaDeduction;
+        acc.arrearsAbsence += r.arrearsAbsenceDeduction;
         acc.totalPotongan += r.totalPotongan;
         acc.gajiBersih += r.gajiBersih;
         return acc;
@@ -1041,10 +1101,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         paidHours: 0,
         upahLembur: 0,
         baseSalary: 0,
+        pesangon: 0,
         bpjsTk: 0,
         bpjsKes: 0,
         lateDeduction: 0,
         alpaDeduction: 0,
+        arrearsAbsence: 0,
         totalPotongan: 0,
         gajiBersih: 0,
       }
@@ -1058,7 +1120,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
     const headers6 = [`SUMBER LEMBUR : SPKL ${arrearsMonthLabel} (SISTEM BULAN MUNDUR N-1)`];
 
     const showBpjsForGroup = grpKey !== 'KARYAWAN TETAP';
-    const salaryColCount = 1 + (showBpjsForGroup ? 2 : 0) + 2 + 3; // Gaji Pokok + [BPJS TK, BPJS Kes] + Total Telat + Pot. Telat + Pot. Alpa + Total Potongan + Gaji Bersih
+    const salaryColCount = 2 + (showBpjsForGroup ? 2 : 0) + 2 + 4; // Gaji Pokok + Pesangon + [BPJS TK, BPJS Kes] + Total Telat + Pot. Telat + Pot. Alpa + Pot. Alpa Mundur + Total Potongan + Gaji Bersih
 
     const tableHeader1 = [
       'NO',
@@ -1095,10 +1157,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       '',
       '',
       'GAJI POKOK',
+      'PESANGON',
       ...(showBpjsForGroup ? ['BPJS TK (3%)', 'BPJS KES (1%)'] : []),
       'TOTAL TELAT (Mnt)',
       'POT. TELAT',
       'POT. ALPA',
+      'POT. ALPA MUNDUR',
       'TOTAL POTONGAN',
       'GAJI BERSIH (THP)',
     ];
@@ -1119,8 +1183,10 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       '',
       '',
       '(Rp)',
+      '(Rp)',
       ...(showBpjsForGroup ? ['(Rp)', '(Rp)'] : []),
       '(Menit)',
+      '(Rp)',
       '(Rp)',
       '(Rp)',
       '(Rp)',
@@ -1143,10 +1209,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       r.isNonOvertime ? 0 : r.tarifLembur,
       r.isNonOvertime ? 0 : r.totalUpahLembur,
       r.baseSalary,
+      r.pesangonAmount,
       ...(showBpjsForGroup ? [r.bpjsTk, r.bpjsKes] : []),
       r.totalLateMinutes > 0 ? r.totalLateMinutes : 0,
       r.isNonOvertime && r.lateDeduction > 0 ? r.lateDeduction : '',
       r.alpaDeduction,
+      r.arrearsAbsenceDeduction,
       r.totalPotongan,
       r.gajiBersih,
     ]);
@@ -1167,10 +1235,12 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       '',
       totals.upahLembur,
       totals.baseSalary,
+      totals.pesangon,
       ...(showBpjsForGroup ? [totals.bpjsTk, totals.bpjsKes] : []),
       totals.lateMinutes,
       totals.lateDeduction > 0 ? totals.lateDeduction : '',
       totals.alpaDeduction,
+      totals.arrearsAbsence,
       totals.totalPotongan,
       totals.gajiBersih,
     ];
@@ -1713,6 +1783,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                   <th className="border border-black px-1 py-0.5 w-5 font-bold">I</th>
                   <th className="border border-black px-1 py-0.5 w-5 font-bold">CT</th>
                   <th rowSpan={2} className="border border-black px-1.5 py-0.5 w-20 font-bold bg-slate-100 leading-tight">GAJI POKOK</th>
+                  <th rowSpan={2} className="border border-black px-1 py-0.5 w-16 font-bold bg-sky-50 text-sky-900 leading-tight">PESANGON</th>
                   {showBpjsColumns && (
                     <>
                       <th rowSpan={2} className="border border-black px-1 py-0.5 w-16 font-bold bg-rose-50 text-rose-900 leading-tight">BPJS TK (3%)</th>
@@ -1726,6 +1797,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                     </>
                   )}
                   <th rowSpan={2} className="border border-black px-1 py-0.5 w-16 font-bold bg-rose-50 text-rose-900 leading-tight">POT. ALPA</th>
+                  <th rowSpan={2} className="border border-black px-1 py-0.5 w-16 font-bold bg-rose-50 text-rose-900 leading-tight" title="Potongan alpa bulan mundur (N-1) yang ditagihkan pada slip gaji periode berjalan">POT. ALPA MUNDUR</th>
                   <th rowSpan={2} className="border border-black px-1.5 py-0.5 w-20 font-bold bg-rose-100 text-rose-950 leading-tight">TOTAL POTONGAN</th>
                   <th rowSpan={2} className="border border-black px-2 py-0.5 w-24 font-black bg-emerald-100 text-emerald-950 leading-tight">GAJI BERSIH (THP)</th>
                 </tr>
@@ -1846,6 +1918,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                       <td className="border border-black text-right font-mono pr-1.5 py-1 whitespace-nowrap">
                         {r.baseSalary.toLocaleString('id-ID')}
                       </td>
+                      <td className="border border-black text-right font-mono pr-1 py-1 whitespace-nowrap text-sky-700">
+                        {r.pesangonAmount > 0 ? r.pesangonAmount.toLocaleString('id-ID') : '-'}
+                      </td>
                       {showBpjsColumns && (
                         <>
                           <td className="border border-black text-right font-mono pr-1 py-1 whitespace-nowrap text-rose-700">
@@ -1877,6 +1952,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                         title={r.isMakassarUnregistered ? 'Divisi Makassar belum terdaftar presensi (bebas alpa)' : ''}
                       >
                         {r.alpaDeduction > 0 ? r.alpaDeduction.toLocaleString('id-ID') : '-'}
+                      </td>
+                      <td className="border border-black text-right font-mono pr-1 py-1 whitespace-nowrap text-rose-700">
+                        {r.arrearsAbsenceDeduction > 0 ? r.arrearsAbsenceDeduction.toLocaleString('id-ID') : '-'}
                       </td>
                       <td className="border border-black text-right font-mono font-bold pr-1.5 py-1 whitespace-nowrap bg-rose-50/60 text-rose-800">
                         {r.totalPotongan > 0 ? r.totalPotongan.toLocaleString('id-ID') : '-'}
@@ -1921,6 +1999,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                   <td className="border border-black text-right font-mono font-black pr-1.5 py-1.5 whitespace-nowrap text-[9.5px]">
                     {grandTotals.baseSalary.toLocaleString('id-ID')}
                   </td>
+                  <td className="border border-black text-right font-mono font-bold pr-1 py-1.5 whitespace-nowrap text-sky-800">
+                    {grandTotals.pesangon > 0 ? grandTotals.pesangon.toLocaleString('id-ID') : '-'}
+                  </td>
                   {showBpjsColumns && (
                     <>
                       <td className="border border-black text-right font-mono font-bold pr-1 py-1.5 whitespace-nowrap text-rose-800">
@@ -1943,6 +2024,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
                   )}
                   <td className="border border-black text-right font-mono font-bold pr-1 py-1.5 whitespace-nowrap text-rose-800">
                     {grandTotals.alpaDeduction > 0 ? grandTotals.alpaDeduction.toLocaleString('id-ID') : '-'}
+                  </td>
+                  <td className="border border-black text-right font-mono font-bold pr-1 py-1.5 whitespace-nowrap text-rose-800">
+                    {grandTotals.arrearsAbsence > 0 ? grandTotals.arrearsAbsence.toLocaleString('id-ID') : '-'}
                   </td>
                   <td className="border border-black text-right font-mono font-black pr-1.5 py-1.5 whitespace-nowrap bg-rose-100 text-rose-900">
                     {grandTotals.totalPotongan > 0 ? `Rp ${grandTotals.totalPotongan.toLocaleString('id-ID')}` : '-'}

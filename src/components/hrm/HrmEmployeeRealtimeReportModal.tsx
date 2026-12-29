@@ -682,6 +682,9 @@ export const HrmEmployeeRealtimeReportModal: React.FC<Props> = ({
 
       const isSubstituteAtt = (a: any) => {
         if (isSpecialTarget) return false;
+        // Baris Mangkir/Alfa (tanpa clock-in) bukan sesi shift pengganti/lembur
+        const aStatus = String(a?.status || '').toLowerCase().trim();
+        if (!a?.clockIn || aStatus === 'alfa' || aStatus === 'alpha') return false;
         const sName = String(a?.shiftName || a?.shift_name || '').toLowerCase();
         const nText = String(a?.notes || '').toLowerCase();
         return sName.includes('pengganti') || nText.includes('pengganti') || nText.includes('lembur') || nText.includes('tugas darurat');
@@ -925,6 +928,14 @@ export const HrmEmployeeRealtimeReportModal: React.FC<Props> = ({
         }
         memerintahkanKaur = activeLeave.approved_by_name || activeLeave.approvedByName || (isSpecialTarget ? 'Direksi PT. FRP' : activeKaurName);
       }
+      // PRIORITAS 2B: Mangkir / Alfa Resmi (Auto-Mangkir Engine)
+      else if (att && (attStatus === 'alfa' || attStatus === 'alpha')) {
+        absenMasuk = '-';
+        absenPulang = '-';
+        ket = 'ALPA';
+        uraianPekerjaan = att.notes || 'Mangkir / Tanpa Keterangan';
+        memerintahkanKaur = employeeKaur || '-';
+      }
       // PRIORITAS 3: Presensi Fisik Aktual (Hadir / Telat)
       else if (att && (hasClockIn || attStatus === 'hadir' || attStatus === 'terlambat' || attStatus === 'present')) {
         absenMasuk = (att.clockIn || '').substring(0, 5) || (isToday ? 'Bertugas' : '-');
@@ -1066,7 +1077,7 @@ export const HrmEmployeeRealtimeReportModal: React.FC<Props> = ({
         } else if (employeeKaur) {
           memerintahkanKaur = employeeKaur;
         }
-        if (ket === '-' || ket === 'OFF' || ket === 'ALPA') {
+        if (ket === '-' || ket === 'OFF' || (ket === 'ALPA' && attStatus !== 'alfa' && attStatus !== 'alpha')) {
           const isRelief = ot.source === 'shift_relief' || isRosterOff || String(ot.taskDescription || ot.task_description || '').toLowerCase().includes('pengganti');
           ket = isRelief ? 'LEMBUR PENGGANTI' : 'LEMBUR';
         } else if (ket === 'HADIR' || (att && (hasClockIn || att.clockIn))) {

@@ -70,7 +70,7 @@
         }
 
         // FORCE CACHE PURGE & SERVICE WORKER UPDATE ON NEW BUILD
-        var PURGE_TAG = 'hrm_deploy_v20261113_spl_matrix_v2';
+        var PURGE_TAG = 'hrm_deploy_v20261229_relief_fast_v3';
         try {
           localStorage.removeItem('hrm_force_desktop_mode');
           if (localStorage.getItem('hrm_deploy_tag') !== PURGE_TAG) {
@@ -135,7 +135,7 @@
   </head>
   <body class="antialiased min-h-screen" style="background: radial-gradient(circle at 50% 45%, #0b3438 0%, #062225 45%, #041416 100%) !important; background-color: #062225 !important;">
     <div id="root">
-      <div style="min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: radial-gradient(circle at 50% 45%, #0b3438 0%, #062225 45%, #041416 100%); color: #ffffff; padding: 24px; position: relative; overflow: hidden; user-select: none;">
+      <div id="hrm-boot-splash" style="min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: radial-gradient(circle at 50% 45%, #0b3438 0%, #062225 45%, #041416 100%); color: #ffffff; padding: 24px; position: relative; overflow: hidden; user-select: none;">
         <!-- Grid Tech Pattern -->
         <div style="position: absolute; inset: 0; pointer-events: none; opacity: 0.16; background-image: linear-gradient(to right, rgba(45, 212, 191, 0.2) 1px, transparent 1px), linear-gradient(to bottom, rgba(45, 212, 191, 0.2) 1px, transparent 1px); background-size: 40px 40px;"></div>
 
@@ -177,6 +177,67 @@
         </style>
       </div>
     </div>
+    <script>
+      // BOOT RECOVERY GUARD: Pulihkan browser yang macet di splash karena cache HTML/JS lama.
+      (function() {
+        var RECOVERY_KEY = 'hrm_boot_recovery_v2';
+        var recoveryStarted = false;
+        function recover(reason) {
+          if (recoveryStarted) return;
+          var splash = document.getElementById('hrm-boot-splash');
+          if (!splash) return;
+          recoveryStarted = true;
+          try { console.warn('[HRM BootRecovery] Memulihkan halaman dari cache lama:', reason); } catch (_) {}
+          try {
+            if (sessionStorage.getItem(RECOVERY_KEY) === '1') {
+              var box = document.getElementById('hrm-critical-error');
+              if (box) {
+                box.style.display = 'block';
+                box.textContent = 'Aplikasi gagal dimuat. Silakan muat ulang halaman atau hapus cache browser.';
+              }
+              return;
+            }
+            sessionStorage.setItem(RECOVERY_KEY, '1');
+          } catch (_) {}
+          var finish = function() {
+            var sep = window.location.search ? '&' : '?';
+            window.location.replace(window.location.pathname + window.location.search + sep + '_r=' + Date.now());
+          };
+          try {
+            var clearSw = function() {
+              if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations()
+                  .then(function(regs) { return Promise.all(regs.map(function(r) { return r.unregister().catch(function(){}); })); })
+                  .catch(function(){})
+                  .then(finish);
+              } else {
+                finish();
+              }
+            };
+            if ('caches' in window) {
+              caches.keys()
+                .then(function(keys) { return Promise.all(keys.map(function(k) { return caches.delete(k).catch(function(){}); })); })
+                .catch(function(){})
+                .then(clearSw);
+            } else {
+              clearSw();
+            }
+          } catch (_) {
+            finish();
+          }
+        }
+        window.__hrmBootRecover = recover;
+        setTimeout(function() { recover('timeout'); }, 15000);
+        window.addEventListener('error', function(e) {
+          if (e && e.target && e.target.tagName === 'SCRIPT') recover('script-load-error');
+        }, true);
+        window.addEventListener('unhandledrejection', function() {
+          setTimeout(function() {
+            if (document.getElementById('hrm-boot-splash')) recover('boot-rejection');
+          }, 1000);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

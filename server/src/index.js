@@ -10146,6 +10146,8 @@ app.post('/api/hrm/executive-approval/respond', async (req, res) => {
               WHERE id = $2;
             `, [requestedDays, leave.user_id]);
           }
+          // Sinkronkan presensi harian agar tidak muncul hadir/alfa/off pada hari cuti yang sah
+          await syncLeaveToAttendances(leave);
         }
       }
 
@@ -11099,33 +11101,16 @@ app.put('/api/leaves/:id', async (req, res) => {
     }
 
     // 3. Jika status baru = approved, sinkronkan status cuti/sakit/izin ke hrm_attendances pada rentang baru
+    //    (termasuk menimpa presensi hadir/alfa/off yang sudah usang agar konsisten dengan cuti resmi)
     if (nextStatus === 'approved') {
-      const typeLower = nextType.toLowerCase();
-      const attStatus =
-        typeLower.includes('sakit') || typeLower.includes('sick')
-          ? 'sakit'
-          : typeLower.includes('izin') || typeLower.includes('permission') || typeLower.includes('dinas')
-            ? 'izin'
-            : 'cuti';
-
-      for (const dtStr of newDates) {
-        const curAtt = await pool.query(
-          'SELECT id, clock_in FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date LIMIT 1',
-          [existing.user_id, dtStr]
-        );
-        if (curAtt.rows.length === 0) {
-          await pool.query(
-            `INSERT INTO hrm_attendances (user_id, attendance_date, status, notes, created_at, updated_at)
-             VALUES ($1, $2::date, $3, $4, NOW(), NOW())`,
-            [existing.user_id, dtStr, attStatus, `Diedit Superadmin (${editedBy || 'Superadmin'}): ${nextReason}`]
-          );
-        } else if (!curAtt.rows[0].clock_in) {
-          await pool.query(
-            `UPDATE hrm_attendances SET status = $1, notes = $2, updated_at = NOW() WHERE id = $3`,
-            [attStatus, `Diedit Superadmin (${editedBy || 'Superadmin'}): ${nextReason}`, curAtt.rows[0].id]
-          );
-        }
-      }
+      await syncLeaveToAttendances({
+        ...updated,
+        user_id: existing.user_id,
+        start_date: nextStart,
+        end_date: nextEnd,
+        leave_type: nextType,
+        reason: nextReason,
+      });
     }
 
     // 4. Sinkronkan ledger & rekalkulasi akurat used_leave_days karyawan di hrm_profiles
