@@ -8588,7 +8588,7 @@ async function evaluateCandidatesForSingleDate({
   allocatedSubstituteIds
 }) {
   const query = `
-    SELECT p.id, p.nip, p.full_name, p.phone, p.email, p.avatar_url, p.division_id, 
+    SELECT p.id, p.nip, p.full_name, p.phone, p.email, p.division_id, 
            COALESCE(d.name, 'Operasional') as division_name,
            p.placement_location, p.job_title,
            s.name as default_shift_name, s.start_time as default_shift_start, s.end_time as default_shift_end,
@@ -8752,7 +8752,6 @@ async function evaluateCandidatesForSingleDate({
       name: row.full_name,
       nip: row.nip || '-',
       phone: row.phone || '',
-      avatarUrl: row.avatar_url,
       divisionId: row.division_id,
       divisionName: row.division_name || 'Operasional',
       shiftName: currentShift,
