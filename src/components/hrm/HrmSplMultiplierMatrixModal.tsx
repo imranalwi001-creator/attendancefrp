@@ -227,6 +227,159 @@ const OvertimeCellDialog: React.FC<OvertimeCellDialogProps> = React.memo(({ open
   );
 });
 
+// Satu blok karyawan (6 baris x 42 kolom) dipisah sebagai komponen memo.
+// Tanpa ini, membuka dialog input lembur merender ulang ±13.000 sel sehingga terasa lambat.
+interface MatrixEmployeeRowsProps {
+  empBlock: any;
+  daysMeta: { dayNumber: number; dayAbbr: string; isWeekend: boolean; dateStr: string }[];
+  viewMonth: string;
+  onCellClick: (
+    employee: UserProfile,
+    dayNumber: number,
+    multiplier: number,
+    existingOt?: OvertimeRecord | null,
+    rowKey?: 'm15' | 'm2w' | 'm2r' | 'm3' | 'm4'
+  ) => void;
+  onAttClick: (employee: UserProfile, dayNumber: number, currentVal: string, attRecord?: AttendanceRecord | null) => void;
+}
+
+const MatrixEmployeeRows: React.FC<MatrixEmployeeRowsProps> = React.memo(({ empBlock, daysMeta, viewMonth, onCellClick, onAttClick }) => {
+  const isOctober2026 = viewMonth === '2026-10';
+  return (
+    <React.Fragment>
+      {/* 1. Baris Absensi Kehadiran */}
+      <tr className="border-t border-black bg-white">
+        <td rowSpan={6} className="border border-black text-center font-mono font-bold align-middle bg-slate-50">
+          {empBlock.no}
+        </td>
+        <td rowSpan={6} className="border border-black text-left font-extrabold px-1.5 align-middle bg-slate-50 whitespace-nowrap">
+          {empBlock.nama}
+        </td>
+        <td rowSpan={6} className="border border-black text-center font-mono align-middle bg-slate-50 whitespace-nowrap">
+          {empBlock.noId}
+        </td>
+        <td rowSpan={6} className="border border-black text-center font-semibold align-middle bg-slate-50 whitespace-nowrap">
+          {empBlock.polaShift}
+        </td>
+        <td className="border border-black text-center font-bold text-slate-500 py-0.5">
+          -
+        </td>
+
+        {/* Absen Cells */}
+        {empBlock.attendanceCells.map((cell: any, dIdx: number) => {
+          const isWk = daysMeta[dIdx]?.isWeekend;
+          return (
+            <td
+              key={`att-${empBlock.no}-${dIdx}`}
+              onClick={() => isOctober2026 && onAttClick(empBlock.emp, dIdx + 1, cell.val, cell.attRecord)}
+              title={
+                isOctober2026 ? `Klik untuk edit kehadiran ${empBlock.nama} tgl ${dIdx + 1} Okt (${cell.val})` : undefined
+              }
+              className={`border border-black text-center font-mono font-bold py-0.5 ${
+                isOctober2026 ? 'cursor-pointer hover:ring-2 hover:ring-indigo-500 hover:opacity-80 transition-all select-none' : ''
+              } ${
+                cell.val === 'CT'
+                  ? 'bg-sky-100 text-sky-800'
+                  : cell.val === 'SK' || cell.val === 'S'
+                  ? 'bg-rose-100 text-rose-800'
+                  : cell.val === 'I'
+                  ? 'bg-amber-100 text-amber-800'
+                  : cell.val === 'A'
+                  ? 'bg-red-200 text-red-900'
+                  : cell.val === '0'
+                  ? 'text-slate-400'
+                  : isWk
+                  ? 'bg-yellow-100 text-black'
+                  : 'text-black'
+              }`}
+            >
+              {cell.val}
+            </td>
+          );
+        })}
+
+        {/* Total Hari Kerja */}
+        <td className="border border-black text-center font-mono font-black py-0.5 bg-slate-50">
+          {empBlock.totalHariKerja}
+        </td>
+        <td className="border border-black text-center font-mono py-0.5 bg-slate-50">-</td>
+      </tr>
+
+      {/* 2. Baris Multiplier Rows (1.5, 2, 2 relief, 3, 4) */}
+      {empBlock.multiplierRows.map((mRow: any) => (
+        <tr key={`mrow-${empBlock.no}-${mRow.key}`} className="hover:bg-indigo-50/20">
+          <td className={`border border-black text-center font-mono font-bold py-0.5 ${mRow.isReliefHeader ? 'bg-yellow-50 text-amber-900' : ''}`}>
+            {mRow.pengaliLabel}
+          </td>
+
+          {/* Interactive Cell Columns for Dates */}
+          {mRow.cells.map((cell: any, dIdx: number) => {
+            const isWk = daysMeta[dIdx]?.isWeekend;
+            const hasHours = cell.hours > 0;
+            return (
+              <td
+                key={`cell-${empBlock.no}-${mRow.key}-${dIdx}`}
+                onClick={() => onCellClick(empBlock.emp, dIdx + 1, mRow.mult, cell.rawOt, mRow.key)}
+                title={`Klik untuk input/edit lembur ${empBlock.nama} tgl ${dIdx + 1} (Baris ${mRow.pengaliLabel}x)`}
+                className={`border border-black text-center font-mono cursor-pointer transition-colors py-0.5 ${
+                  hasHours && cell.isYellow
+                    ? 'bg-yellow-300 text-red-700 font-extrabold hover:bg-yellow-400'
+                    : hasHours
+                    ? 'bg-emerald-100 text-emerald-900 font-extrabold hover:bg-emerald-200'
+                    : isWk
+                    ? 'bg-yellow-50 hover:bg-yellow-100'
+                    : 'hover:bg-indigo-100/50'
+                }`}
+              >
+                {hasHours ? cell.hours : ''}
+              </td>
+            );
+          })}
+
+          {/* Real Hours & Paid Hours for this multiplier */}
+          <td className="border border-black text-center font-mono py-0.5">
+            {mRow.rowReal > 0 ? mRow.rowReal : '0'}
+          </td>
+          <td className="border border-black text-right font-mono pr-2 py-0.5">
+            {mRow.rowPaid > 0 ? mRow.rowPaid.toFixed(1) : '0.0'}
+          </td>
+        </tr>
+      ))}
+
+      {/* 3. Baris Subtotal Karyawan (Peach Row) */}
+      <tr className="bg-orange-100/80 border-b-2 border-black font-black text-orange-950">
+        <td colSpan={5} className="border border-black text-right pr-2 py-1 font-bold tracking-tight">
+          TOTAL LEMBUR:
+        </td>
+
+        {/* Daily sum for peach row */}
+        {empBlock.subtotalDailyHours.map((dailySum: number, dIdx: number) => {
+          const isWk = daysMeta[dIdx]?.isWeekend;
+          return (
+            <td
+              key={`subsum-${empBlock.no}-${dIdx}`}
+              className={`border border-black text-center font-mono font-black py-1 ${
+                dailySum > 0 ? (isWk ? 'bg-yellow-300 text-red-700' : 'text-black') : 'text-slate-400'
+              }`}
+            >
+              {dailySum > 0 ? dailySum : '-'}
+            </td>
+          );
+        })}
+
+        {/* Subtotal Real & Paid */}
+        <td className="border border-black text-center font-mono font-black py-1 text-[9.5px]">
+          {empBlock.totalLemburReal.toFixed(1)}
+        </td>
+        <td className="border border-black text-right font-mono font-black pr-2 py-1 text-[9.5px]">
+          {empBlock.totalLemburPaid.toFixed(1)}
+        </td>
+      </tr>
+    </React.Fragment>
+  );
+});
+MatrixEmployeeRows.displayName = 'MatrixEmployeeRows';
+
 export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalProps> = ({
   open,
   onClose,
@@ -250,6 +403,9 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   // Saat dialog input lembur terbuka, tahan pembaruan data (polling/event) agar ketikan tidak tersendat.
   const cellEditOpenRef = useRef(false);
   const pendingRefreshRef = useRef(false);
+  // Penanda waktu simpan/hapus dari modal ini sendiri. Event yang dipicu sendiri
+  // tidak perlu memicu fetch ulang 4 endpoint besar karena data sudah diterapkan lokal.
+  const selfMutationAtRef = useRef(0);
 
   // Local Reactive States for Live Synchronization
   const [activeAttendances, setActiveAttendances] = useState<AttendanceRecord[]>(attendances || []);
@@ -371,42 +527,43 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     }
   }, [applyCachedMonth]);
 
-  // Auto-fetch saat modal dibuka atau bulan diubah + prefetch bulan sebelum/sesudahnya
+  // Auto-fetch saat modal dibuka atau bulan diubah (tanpa prefetch bulan lain agar jaringan tidak berebut)
   React.useEffect(() => {
     if (!open) return;
     selectedMonthRef.current = selectedMonth;
     applyCachedMonth(selectedMonth);
     fetchLatestMatrixData(selectedMonth);
-    const [y, m] = selectedMonth.split('-').map(Number);
-    if (y && m) {
-      const neighborMonths = [
-        new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7),
-        new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7),
-      ];
-      neighborMonths.forEach((ym) => {
-        if (ym && ym !== selectedMonth && !monthCacheRef.current[ym]) {
-          fetchLatestMatrixData(ym, { silent: true });
-        }
-      });
-    }
   }, [open, selectedMonth, applyCachedMonth, fetchLatestMatrixData]);
 
   // Event Listeners: Reaktif Otomatis begitu SPKL manual diterbitkan atau presensi berubah!
+  // Satu simpan memicu 2 event; digabung jadi 1 fetch agar tidak ada 2-3 tarikan data sekaligus.
   React.useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const handleSyncEvent = () => {
-      if (open) {
-        fetchLatestMatrixData(selectedMonthRef.current);
+      if (!open) return;
+      if (Date.now() - selfMutationAtRef.current < 1500) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
       }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (open) fetchLatestMatrixData(selectedMonthRef.current);
+      }, 250);
     };
     window.addEventListener('hrm_overtime_updated', handleSyncEvent);
     window.addEventListener('hrm_attendance_updated', handleSyncEvent);
     window.addEventListener('hrm_data_updated', handleSyncEvent);
     return () => {
+      if (timer) clearTimeout(timer);
       window.removeEventListener('hrm_overtime_updated', handleSyncEvent);
       window.removeEventListener('hrm_attendance_updated', handleSyncEvent);
       window.removeEventListener('hrm_data_updated', handleSyncEvent);
     };
-  }, [open, selectedMonth, fetchLatestMatrixData]);
+  }, [open, fetchLatestMatrixData]);
 
   // Cell Editor Modal State
   const [cellEditOpen, setCellEditOpen] = useState(false);
@@ -936,8 +1093,19 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     );
   }, [matrixData]);
 
+  // Terapkan hasil simpan/hapus lembur langsung dari respons API ke tabel & rekap,
+  // tanpa menunggu fetch ulang attendances/overtime/leaves/employee-schedules.
+  const applyOvertimeLocal = React.useCallback((monthStr: string, updater: (list: OvertimeRecord[]) => OvertimeRecord[]) => {
+    setActiveOvertimes((prev) => updater(prev));
+    const cached = monthCacheRef.current[monthStr];
+    if (cached) {
+      monthCacheRef.current[monthStr] = { ...cached, overtimes: updater(cached.overtimes) };
+    }
+    setLastSyncTimestamp(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA');
+  }, []);
+
   // Open Cell Input Dialog
-  const handleCellClick = (
+  const handleCellClick = React.useCallback((
     employee: UserProfile,
     dayNumber: number,
     multiplier: number,
@@ -956,7 +1124,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       rowKey,
     });
     setCellEditOpen(true);
-  };
+  }, [yearNum, monthNum]);
 
   // Save / Sync Overtime Cell directly to PostgreSQL Database
   const handleSaveCell = async (input: { hours: number; taskDesc: string; isHoliday: boolean }) => {
@@ -1034,26 +1202,79 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         fromSplMatrix: true,
       };
 
+      const savedMonth = editTarget.dateStr.slice(0, 7);
+      const buildLocalRecord = (serverData: any, fallbackId?: string): OvertimeRecord => {
+        const rec: any = {
+          ...(editTarget.existingOt ? (editTarget.existingOt as any) : {}),
+          ...(serverData || {}),
+          id: serverData?.id || fallbackId || (editTarget.existingOt as any)?.id,
+          userId: payload.userId,
+          userName: payload.userName,
+          userNip: payload.userNip,
+          divisionName: payload.divisionName,
+          date: editTarget.dateStr,
+          date_str: editTarget.dateStr,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          start_time: payload.startTime,
+          end_time: payload.endTime,
+          durationHours: payload.durationHours,
+          duration_hours: payload.durationHours,
+          approvedHours: payload.approvedHours,
+          rateMultiplier: payload.rateMultiplier,
+          rate_multiplier: payload.rateMultiplier,
+          rateApplied: payload.rateApplied,
+          totalPay: payload.totalPay,
+          compensationAmount: payload.compensationAmount,
+          compensation_amount: payload.compensationAmount,
+          taskDescription: payload.taskDescription,
+          task_description: payload.taskDescription,
+          approvalNotes: payload.approvalNotes,
+          approval_notes: payload.approvalNotes,
+          isWeekendHoliday: payload.isWeekendHoliday,
+          status: payload.status,
+          paymentStatus: payload.paymentStatus,
+          isManualAdmin: true,
+          assignedByAdmin: true,
+          fromSplMatrix: true,
+        };
+        return rec as OvertimeRecord;
+      };
+
+      let appliedLocally = false;
       if (duration === 0 && editTarget.existingOt?.id) {
         // Hapus jika diisi 0 jam
-        const res: any = await api.delete(`/overtime/${editTarget.existingOt.id}`);
+        const delId = editTarget.existingOt.id;
+        const res: any = await api.delete(`/overtime/${delId}`);
         if (res?.success) {
+          applyOvertimeLocal(savedMonth, (list) => list.filter((o) => o.id !== delId));
+          appliedLocally = true;
           toast.success(`Jam lembur tgl ${editTarget.dayNumber} dihapus`);
         }
       } else if (editTarget.existingOt?.id) {
         // Update existing record
-        const res: any = await api.put(`/overtime/${editTarget.existingOt.id}`, payload);
+        const upId = editTarget.existingOt.id;
+        const res: any = await api.put(`/overtime/${upId}`, payload);
         if (res?.success) {
+          const rec = buildLocalRecord(res.data, upId);
+          applyOvertimeLocal(savedMonth, (list) => [...list.filter((o) => o.id !== upId), rec]);
+          appliedLocally = true;
           toast.success(`Jam lembur ${editTarget.employee.fullName} tgl ${editTarget.dayNumber} (${mult}x) berhasil diperbarui!`);
         }
       } else {
         // Create new overtime record
         const res: any = await api.post('/overtime', payload);
         if (res?.success) {
+          const rec = buildLocalRecord(res.data);
+          if (rec.id) {
+            applyOvertimeLocal(savedMonth, (list) => [...list.filter((o) => o.id !== rec.id), rec]);
+            appliedLocally = true;
+          }
           toast.success(`Lembur ${duration} jam (${mult}x) tersimpan & tersinkron ke database & PWA karyawan!`);
         }
       }
 
+      if (appliedLocally) selfMutationAtRef.current = Date.now();
       cellEditOpenRef.current = false;
       pendingRefreshRef.current = false;
       setCellEditOpen(false);
@@ -1062,7 +1283,6 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         window.dispatchEvent(new CustomEvent('hrm_overtime_updated'));
         window.dispatchEvent(new CustomEvent('hrm_data_updated'));
       }
-      fetchLatestMatrixData(viewMonth);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       toast.error(err.message || 'Gagal menyimpan catatan lembur');
@@ -1078,8 +1298,12 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
 
     try {
       setIsSavingCell(true);
-      const res: any = await api.delete(`/overtime/${editTarget.existingOt.id}`);
+      const delId = editTarget.existingOt.id;
+      const delMonth = (editTarget.dateStr || '').slice(0, 7) || viewMonth;
+      const res: any = await api.delete(`/overtime/${delId}`);
       if (res?.success) {
+        applyOvertimeLocal(delMonth, (list) => list.filter((o) => o.id !== delId));
+        selfMutationAtRef.current = Date.now();
         toast.success('Catatan lembur pada baris tersebut berhasil dihapus!');
         cellEditOpenRef.current = false;
         pendingRefreshRef.current = false;
@@ -1089,7 +1313,6 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
           window.dispatchEvent(new CustomEvent('hrm_overtime_updated'));
           window.dispatchEvent(new CustomEvent('hrm_data_updated'));
         }
-        fetchLatestMatrixData(selectedMonth);
         if (onDataChanged) onDataChanged();
       }
     } catch (err: any) {
@@ -1100,7 +1323,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   };
 
   // Open Attendance Editor Dialog (Khusus Rekonsiliasi Pra-PWA Oktober 2026)
-  const handleAttendanceCellClick = (
+  const handleAttendanceCellClick = React.useCallback((
     employee: UserProfile,
     dayNumber: number,
     currentVal: string,
@@ -1124,7 +1347,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
 
     setAttNotes((attRecord as any)?.notes || 'Rekonsiliasi Kehadiran Oktober 2026');
     setAttEditOpen(true);
-  };
+  }, [yearNum, monthNum]);
 
   // Save Attendance directly to PostgreSQL Database
   const handleSaveAttendance = async () => {
@@ -1163,7 +1386,6 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
           window.dispatchEvent(new CustomEvent('hrm_attendance_updated'));
           window.dispatchEvent(new CustomEvent('hrm_data_updated'));
         }
-        fetchLatestMatrixData(selectedMonth);
         if (onDataChanged) onDataChanged();
       } else {
         toast.error(res?.error || 'Gagal menyimpan status kehadiran');
@@ -1543,141 +1765,14 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
 
               <tbody>
                 {matrixData.map((empBlock) => (
-                  <React.Fragment key={`emp-block-${empBlock.no}`}>
-                    {/* 1. Baris Absensi Kehadiran */}
-                    <tr className="border-t border-black bg-white">
-                      <td rowSpan={6} className="border border-black text-center font-mono font-bold align-middle bg-slate-50">
-                        {empBlock.no}
-                      </td>
-                      <td rowSpan={6} className="border border-black text-left font-extrabold px-1.5 align-middle bg-slate-50 whitespace-nowrap">
-                        {empBlock.nama}
-                      </td>
-                      <td rowSpan={6} className="border border-black text-center font-mono align-middle bg-slate-50 whitespace-nowrap">
-                        {empBlock.noId}
-                      </td>
-                      <td rowSpan={6} className="border border-black text-center font-semibold align-middle bg-slate-50 whitespace-nowrap">
-                        {empBlock.polaShift}
-                      </td>
-                      <td className="border border-black text-center font-bold text-slate-500 py-0.5">
-                        -
-                      </td>
-
-                      {/* Absen Cells */}
-                      {empBlock.attendanceCells.map((cell, dIdx) => {
-                        const isWk = daysMeta[dIdx]?.isWeekend;
-                        const isOctober2026 = viewMonth === '2026-10';
-                        return (
-                          <td
-                            key={`att-${empBlock.no}-${dIdx}`}
-                            onClick={() => isOctober2026 && handleAttendanceCellClick(empBlock.emp, dIdx + 1, cell.val, cell.attRecord)}
-                            title={
-                              isOctober2026
-                                ? `Klik untuk edit kehadiran ${empBlock.nama} tgl ${dIdx + 1} Okt (${cell.val})`
-                                : undefined
-                            }
-                            className={`border border-black text-center font-mono font-bold py-0.5 ${
-                              isOctober2026
-                                ? 'cursor-pointer hover:ring-2 hover:ring-indigo-500 hover:opacity-80 transition-all select-none'
-                                : ''
-                            } ${
-                              cell.val === 'CT'
-                                ? 'bg-sky-100 text-sky-800'
-                                : cell.val === 'SK' || cell.val === 'S'
-                                ? 'bg-rose-100 text-rose-800'
-                                : cell.val === 'I'
-                                ? 'bg-amber-100 text-amber-800'
-                                : cell.val === 'A'
-                                ? 'bg-red-200 text-red-900'
-                                : cell.val === '0'
-                                ? 'text-slate-400'
-                                : isWk
-                                ? 'bg-yellow-100 text-black'
-                                : 'text-black'
-                            }`}
-                          >
-                            {cell.val}
-                          </td>
-                        );
-                      })}
-
-                      {/* Total Hari Kerja */}
-                      <td className="border border-black text-center font-mono font-black py-0.5 bg-slate-50">
-                        {empBlock.totalHariKerja}
-                      </td>
-                      <td className="border border-black text-center font-mono py-0.5 bg-slate-50">-</td>
-                    </tr>
-
-                    {/* 2. Baris Multiplier Rows (1.5, 2, 2 relief, 3, 4) */}
-                    {empBlock.multiplierRows.map((mRow) => (
-                      <tr key={`mrow-${empBlock.no}-${mRow.key}`} className="hover:bg-indigo-50/20">
-                        <td className={`border border-black text-center font-mono font-bold py-0.5 ${mRow.isReliefHeader ? 'bg-yellow-50 text-amber-900' : ''}`}>
-                          {mRow.pengaliLabel}
-                        </td>
-
-                        {/* Interactive Cell Columns for Dates */}
-                        {mRow.cells.map((cell, dIdx) => {
-                          const isWk = daysMeta[dIdx]?.isWeekend;
-                          const hasHours = cell.hours > 0;
-                          return (
-                            <td
-                              key={`cell-${empBlock.no}-${mRow.key}-${dIdx}`}
-                              onClick={() => handleCellClick(empBlock.emp, dIdx + 1, mRow.mult, cell.rawOt, mRow.key as any)}
-                              title={`Klik untuk input/edit lembur ${empBlock.nama} tgl ${dIdx + 1} (Baris ${mRow.pengaliLabel}x)`}
-                              className={`border border-black text-center font-mono cursor-pointer transition-colors py-0.5 ${
-                                hasHours && cell.isYellow
-                                  ? 'bg-yellow-300 text-red-700 font-extrabold hover:bg-yellow-400'
-                                  : hasHours
-                                  ? 'bg-emerald-100 text-emerald-900 font-extrabold hover:bg-emerald-200'
-                                  : isWk
-                                  ? 'bg-yellow-50 hover:bg-yellow-100'
-                                  : 'hover:bg-indigo-100/50'
-                              }`}
-                            >
-                              {hasHours ? cell.hours : ''}
-                            </td>
-                          );
-                        })}
-
-                        {/* Real Hours & Paid Hours for this multiplier */}
-                        <td className="border border-black text-center font-mono py-0.5">
-                          {mRow.rowReal > 0 ? mRow.rowReal : '0'}
-                        </td>
-                        <td className="border border-black text-right font-mono pr-2 py-0.5">
-                          {mRow.rowPaid > 0 ? mRow.rowPaid.toFixed(1) : '0.0'}
-                        </td>
-                      </tr>
-                    ))}
-
-                    {/* 3. Baris Subtotal Karyawan (Peach Row) */}
-                    <tr className="bg-orange-100/80 border-b-2 border-black font-black text-orange-950">
-                      <td colSpan={5} className="border border-black text-right pr-2 py-1 font-bold tracking-tight">
-                        TOTAL LEMBUR:
-                      </td>
-
-                      {/* Daily sum for peach row */}
-                      {empBlock.subtotalDailyHours.map((dailySum, dIdx) => {
-                        const isWk = daysMeta[dIdx]?.isWeekend;
-                        return (
-                          <td
-                            key={`subsum-${empBlock.no}-${dIdx}`}
-                            className={`border border-black text-center font-mono font-black py-1 ${
-                              dailySum > 0 ? (isWk ? 'bg-yellow-300 text-red-700' : 'text-black') : 'text-slate-400'
-                            }`}
-                          >
-                            {dailySum > 0 ? dailySum : '-'}
-                          </td>
-                        );
-                      })}
-
-                      {/* Subtotal Real & Paid */}
-                      <td className="border border-black text-center font-mono font-black py-1 text-[9.5px]">
-                        {empBlock.totalLemburReal.toFixed(1)}
-                      </td>
-                      <td className="border border-black text-right font-mono font-black pr-2 py-1 text-[9.5px]">
-                        {empBlock.totalLemburPaid.toFixed(1)}
-                      </td>
-                    </tr>
-                  </React.Fragment>
+                  <MatrixEmployeeRows
+                    key={`emp-block-${empBlock.no}`}
+                    empBlock={empBlock}
+                    daysMeta={daysMeta}
+                    viewMonth={viewMonth}
+                    onCellClick={handleCellClick}
+                    onAttClick={handleAttendanceCellClick}
+                  />
                 ))}
 
                 {/* GRAND TOTAL ROW */}
