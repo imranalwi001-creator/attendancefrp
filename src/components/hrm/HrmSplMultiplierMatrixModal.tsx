@@ -416,6 +416,10 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const [overtimeLimitsMap, setOvertimeLimitsMap] = useState<Record<string, 30 | 56 | null>>({});
   const [isFetchingData, setIsFetchingData] = useState<boolean>(false);
   const [lastSyncTimestamp, setLastSyncTimestamp] = useState<string>('');
+  // Cegah status "Menyinkronkan..." macet: tiap fetch punya batas waktu 20 detik dan
+  // permintaan lama dibatalkan saat ada permintaan baru.
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const visibleSyncCountRef = useRef(0);
 
   // Sinkronisasi data dari props: gabung per id agar data bulan lain hasil fetch realtime
   // (mis. November saat halaman monitoring masih mem-polling bulan berjalan) tidak tertimpa.
@@ -472,14 +476,25 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   // Fungsi Fetch Realtime Laporan Langsung ke Database PostgreSQL (dengan cache per bulan)
   const fetchLatestMatrixData = React.useCallback(async (targetMonth: string, options?: { silent?: boolean }) => {
     applyCachedMonth(targetMonth);
-    if (!options?.silent) setIsFetchingData(true);
+    // Batalkan permintaan sebelumnya agar tidak menumpuk dan tidak menggantung.
+    if (syncAbortRef.current) {
+      try { syncAbortRef.current.abort(); } catch {}
+    }
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    const signal = controller.signal;
+    if (!options?.silent) {
+      visibleSyncCountRef.current += 1;
+      setIsFetchingData(true);
+    }
     try {
       const [aRes, oRes, lRes, sRes, limRes] = await Promise.all([
-        fetch(`/api/attendances?month=${targetMonth}&_t=${Date.now()}`),
-        fetch(`/api/overtime?month=${targetMonth}&_t=${Date.now()}`),
-        fetch(`/api/leaves?_t=${Date.now()}`),
-        fetch(`/api/employee-schedules?month=${targetMonth}&_t=${Date.now()}`),
-        fetch(`/api/overtime/real-limits?_t=${Date.now()}`),
+        fetch(`/api/attendances?month=${targetMonth}&_t=${Date.now()}`, { signal }),
+        fetch(`/api/overtime?month=${targetMonth}&_t=${Date.now()}`, { signal }),
+        fetch(`/api/leaves?_t=${Date.now()}`, { signal }),
+        fetch(`/api/employee-schedules?month=${targetMonth}&_t=${Date.now()}`, { signal }),
+        fetch(`/api/overtime/real-limits?_t=${Date.now()}`, { signal }),
       ]);
       if (limRes.ok) {
         const limJson = await limRes.json();
@@ -527,10 +542,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         }
       }
       setLastSyncTimestamp(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA');
-    } catch (err) {
-      console.warn('[Matrix Sync Warn]:', err);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') console.warn('[Matrix Sync Warn]:', err);
     } finally {
-      if (!options?.silent) setIsFetchingData(false);
+      clearTimeout(timeoutId);
+      if (syncAbortRef.current === controller) syncAbortRef.current = null;
+      if (!options?.silent) {
+        visibleSyncCountRef.current = Math.max(0, visibleSyncCountRef.current - 1);
+        if (visibleSyncCountRef.current === 0) setIsFetchingData(false);
+      }
     }
   }, [applyCachedMonth]);
 
@@ -546,6 +566,7 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   // Satu simpan memicu 2 event; digabung jadi 1 fetch agar tidak ada 2-3 tarikan data sekaligus.
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastEventSyncAt = 0;
     const handleSyncEvent = () => {
       if (!open) return;
       if (Date.now() - selfMutationAtRef.current < 1500) {
@@ -558,7 +579,11 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        if (open) fetchLatestMatrixData(selectedMonthRef.current);
+        if (!open) return;
+        // Minimal jeda 3 detik antar sinkron otomatis agar tidak berulang terus.
+        if (Date.now() - lastEventSyncAt < 3000) return;
+        lastEventSyncAt = Date.now();
+        fetchLatestMatrixData(selectedMonthRef.current, { silent: true });
       }, 250);
     };
     window.addEventListener('hrm_overtime_updated', handleSyncEvent);
