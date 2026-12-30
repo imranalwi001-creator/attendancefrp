@@ -802,7 +802,9 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       const pesangonAmount = authSlip
         ? Number(authSlip.pesangon_amount || 0)
         : (empGroupCat === 'SHIPMENT' ? Math.round(baseSalary / 12) : 0);
-      const totalPayFinal = authSlip ? Number(authSlip.total_overtime_pay || 0) : totalPay;
+      // Upah lembur mengikuti mesin rekap (Lampiran II) agar Jam Bayar × Tarif konsisten.
+      // Slip draft yang belum digenerate ulang bisa masih memakai angka lama sebelum limit diubah.
+      const totalPayFinal = totalPay;
 
       const bpjsTk = authSlip
         ? Number(authSlip.bpjs_ketenagakerjaan_deduction || 0)

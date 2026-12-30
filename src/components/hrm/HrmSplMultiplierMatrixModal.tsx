@@ -86,10 +86,10 @@ const OvertimeCellDialog: React.FC<OvertimeCellDialogProps> = React.memo(({ open
     const existing = target.existingOt;
     if (existing) {
       const h = Number(
-        existing.durationHours ||
-          (existing as any).duration_hours ||
-          existing.approvedHours ||
+        existing.approvedHours ||
           (existing as any).approved_hours ||
+          existing.durationHours ||
+          (existing as any).duration_hours ||
           (target.multiplier === 1.5 ? 1 : 2)
       );
       setHoursText(String(h));
@@ -412,6 +412,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
   const [activeOvertimes, setActiveOvertimes] = useState<OvertimeRecord[]>(overtimes || []);
   const [activeLeaves, setActiveLeaves] = useState<LeaveRequest[]>(leaves || []);
   const [activeSchedules, setActiveSchedules] = useState<any[]>([]);
+  // Limit lembur real per karyawan (diatur Superadmin lewat menu Limit 30j/56j di Time Sheet)
+  const [overtimeLimitsMap, setOvertimeLimitsMap] = useState<Record<string, 30 | 56 | null>>({});
   const [isFetchingData, setIsFetchingData] = useState<boolean>(false);
   const [lastSyncTimestamp, setLastSyncTimestamp] = useState<string>('');
 
@@ -472,12 +474,17 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
     applyCachedMonth(targetMonth);
     if (!options?.silent) setIsFetchingData(true);
     try {
-      const [aRes, oRes, lRes, sRes] = await Promise.all([
+      const [aRes, oRes, lRes, sRes, limRes] = await Promise.all([
         fetch(`/api/attendances?month=${targetMonth}&_t=${Date.now()}`),
         fetch(`/api/overtime?month=${targetMonth}&_t=${Date.now()}`),
         fetch(`/api/leaves?_t=${Date.now()}`),
         fetch(`/api/employee-schedules?month=${targetMonth}&_t=${Date.now()}`),
+        fetch(`/api/overtime/real-limits?_t=${Date.now()}`),
       ]);
+      if (limRes.ok) {
+        const limJson = await limRes.json();
+        if (limJson.success && limJson.map) setOvertimeLimitsMap(limJson.map);
+      }
       const prevCache = monthCacheRef.current[targetMonth];
       let nextAttendances = prevCache?.attendances;
       let nextOvertimes = prevCache?.overtimes;
@@ -876,7 +883,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         let h15 = 0, h2w = 0, h2r = 0, h3 = 0, h4 = 0;
 
         dayOts.forEach((o) => {
-          const rawHours = parseFloat((o as any).duration_hours || (o as any).durationHours || (o as any).approved_hours || (o as any).approvedHours || 0);
+          // Jam disetujui (approved) adalah jam resmi yang dihitung; durasi hanya cadangan.
+          const rawHours = parseFloat((o as any).approved_hours || (o as any).approvedHours || (o as any).duration_hours || (o as any).durationHours || 0);
           const desc = ((o as any).task_description || (o as any).taskDescription || '').toLowerCase();
           const notes = ((o as any).approval_notes || (o as any).approvalNotes || '').toLowerCase();
           const tagInfo = `${desc} ${notes}`;
@@ -1037,6 +1045,20 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       const subtotalDailyHours: number[] = [];
       const totalLemburReal = row15Real + row2wReal + row2rReal + row3Real + row4Real;
       const totalLemburPaid = row15Paid + row2wPaid + row2rPaid + row3Paid + row4Paid;
+      // Limit 30/56 jam hanya berlaku untuk Shipment dan hanya bila Superadmin menetapkannya.
+      // Aturan sama dengan Lampiran I (Time Sheet) agar kedua lampiran selalu sinkron.
+      const empGrpForLimit = getEmployeeCategoryGroup(emp);
+      const rawLimitVal = empGrpForLimit === 'SHIPMENT'
+        ? (overtimeLimitsMap[emp.id] !== undefined
+            ? overtimeLimitsMap[emp.id]
+            : ((emp as any).overtime_real_limit_hours === 30 || (emp as any).overtime_real_limit_hours === 56
+                ? (emp as any).overtime_real_limit_hours
+                : null))
+        : null;
+      const overtimeLimit: 30 | 56 | null = rawLimitVal === 30 || rawLimitVal === 56 ? rawLimitVal : null;
+      const isLimitCapped = Boolean(empGrpForLimit === 'SHIPMENT' && overtimeLimit && totalLemburReal > overtimeLimit);
+      const displayLemburReal = isLimitCapped && overtimeLimit ? overtimeLimit : totalLemburReal;
+      const displayLemburPaid = isLimitCapped && overtimeLimit ? overtimeLimit * 2 : totalLemburPaid;
 
       daysMeta.forEach((_, dIdx) => {
         const sumOnDay =
@@ -1074,11 +1096,13 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
           { key: 'm4', pengaliLabel: '4', ...row4 },
         ],
         subtotalDailyHours,
-        totalLemburReal,
-        totalLemburPaid,
+        totalLemburReal: displayLemburReal,
+        totalLemburPaid: displayLemburPaid,
+        overtimeLimit,
+        isLimitCapped,
       };
     });
-  }, [targetEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, viewMonth, daysMeta]);
+  }, [targetEmployees, activeAttendances, activeLeaves, activeOvertimes, activeSchedules, viewMonth, daysMeta, overtimeLimitsMap]);
 
   // Grand Totals for Bottom Row
   const grandTotals = useMemo(() => {
