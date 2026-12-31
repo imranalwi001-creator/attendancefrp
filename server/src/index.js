@@ -19229,6 +19229,47 @@ async function runAutoMarkMangkirAttendance(targetDateStr = null) {
   }
 }
 
+// Auto-tutup tahun: tandai periode Desember 2026 sebagai PAID otomatis setelah Shift III tanggal 31 Desember 2026 berakhir (07:30 WITA 1 Januari 2027).
+async function runYearEndAutoClose() {
+  try {
+    const witaNow = new Date(Date.now() + 8 * 3600 * 1000);
+    const y = witaNow.getUTCFullYear();
+    const m = witaNow.getUTCMonth();
+    const d = witaNow.getUTCDate();
+    const hh = witaNow.getUTCHours();
+    const mm = witaNow.getUTCMinutes();
+    const isAfterShift3End =
+      (y > 2027) ||
+      (y === 2027 && m > 0) ||
+      (y === 2027 && m === 0 && d > 1) ||
+      (y === 2027 && m === 0 && d === 1 && (hh > 7 || (hh === 7 && mm >= 30)));
+    if (!isAfterShift3End) return 0;
+
+    const periodRes = await pool.query(
+      "SELECT * FROM hrm_payroll_periods WHERE year = 2026 AND month = 12 LIMIT 1"
+    );
+    if (periodRes.rows.length === 0) return 0;
+    const period = periodRes.rows[0];
+    if (period.status === 'paid') return 0;
+
+    const slipCountRes = await pool.query(
+      'SELECT COUNT(*)::int AS c FROM hrm_payroll_slips WHERE period_id = $1',
+      [period.id]
+    );
+    if ((slipCountRes.rows[0]?.c || 0) === 0) return 0;
+
+    await pool.query("UPDATE hrm_payroll_periods SET status = 'paid', updated_at = NOW() WHERE id = $1", [period.id]);
+    await pool.query("UPDATE hrm_payroll_slips SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE period_id = $1", [period.id]);
+    await pool.query("UPDATE hrm_overtime_records SET payment_status = 'paid', updated_at = NOW() WHERE payroll_period_id = $1", [period.id]);
+
+    console.log(`[Year-End Auto-Close] Periode ${period.period_label} otomatis ditandai PAID setelah Shift III 31 Des 2026 berakhir.`);
+    return 1;
+  } catch (err) {
+    console.error('[Year-End Auto-Close Error]:', err.message);
+    return 0;
+  }
+}
+
 // Endpoint manual trigger sinkronisasi mangkir oleh Superadmin
 app.post('/api/attendances/sync-mangkir', async (req, res) => {
   try {
@@ -20279,6 +20320,10 @@ async function start() {
     setInterval(() => runAutoMarkMangkirAttendance().catch(() => {}), 30 * 60 * 1000);
     // Jalankan satu kali saat startup
     runAutoMarkMangkirAttendance().catch(() => {});
+
+    // Jalankan auto-tutup tahun setelah Shift III 31 Des 2026 berakhir, cek tiap 5 menit
+    setInterval(() => runYearEndAutoClose().catch(() => {}), 5 * 60 * 1000);
+    runYearEndAutoClose().catch(() => {});
 
     // Jalankan auto-rollover jadwal shift bersambung (bulan berjalan N, N+1, N+2) saat startup & tiap 6 jam
     const runContinuousRosterRolloverJob = async () => {
