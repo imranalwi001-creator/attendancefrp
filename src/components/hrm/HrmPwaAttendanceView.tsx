@@ -7499,7 +7499,8 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
             const pwaAlpaDays = Number(employeeSlip.alpaDays ?? employeeSlip.alpa_days ?? employeeSlip.absentCount ?? 0);
             const pwaAlpaAmt = Number(employeeSlip.alpaAmount ?? employeeSlip.absence_deduction ?? employeeSlip.absenceDeduction ?? 0);
             const pwaLateAmt = Number(employeeSlip.late_deduction ?? employeeSlip.lateDeduction ?? 0);
-            const pwaTotDed = Number(employeeSlip.totalDeductions ?? employeeSlip.total_deductions ?? (pwaBpjsTk + pwaBpjsKes + pwaBpjsKel + pwaAlpaAmt + pwaLateAmt));
+            const pwaPanjar = Number(employeeSlip.panjarAmount ?? employeeSlip.panjar_deduction ?? 0);
+            const pwaTotDed = Number(employeeSlip.totalDeductions ?? employeeSlip.total_deductions ?? (pwaBpjsTk + pwaBpjsKes + pwaBpjsKel + pwaAlpaAmt + pwaLateAmt + pwaPanjar));
             const pwaNet = Number(employeeSlip.netSalary ?? employeeSlip.net_salary ?? Math.max(0, pwaGross - pwaTotDed));
             const toTerbilangPwa = (n: number): string => {
               const units = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
@@ -7640,15 +7641,26 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
                                 </span>
                               </div>
                             )}
-                            <div className={`item-row flex items-center justify-between gap-2 py-1.5 ${pwaLateAmt > 0 ? 'border-b border-dotted border-slate-300' : ''}`}>
-                              <span className="font-semibold text-slate-700">
-                                Presensi / Alpa{pwaAlpaDays > 0 ? ` (${pwaAlpaDays} Hari)` : ''}
-                              </span>
-                              <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 shrink-0 text-slate-900">
-                                <span>Rp</span>
-                                <span>{pwaAlpaAmt > 0 ? pwaAlpaAmt.toLocaleString('id-ID') : '-'}</span>
-                              </span>
-                            </div>
+                            {pwaAlpaAmt > 0 && (
+                              <div className={`item-row flex items-center justify-between gap-2 py-1.5 border-b border-dotted border-slate-300`}>
+                                <span className="font-semibold text-slate-700">
+                                  Mangkir{pwaAlpaDays > 0 ? ` (${pwaAlpaDays} Hari)` : ''}
+                                </span>
+                                <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 shrink-0 text-slate-900">
+                                  <span>Rp</span>
+                                  <span>{pwaAlpaAmt.toLocaleString('id-ID')}</span>
+                                </span>
+                              </div>
+                            )}
+                            {pwaPanjar > 0 && (
+                              <div className={`item-row flex items-center justify-between gap-2 py-1.5 ${pwaLateAmt > 0 ? 'border-b border-dotted border-slate-300' : ''}`}>
+                                <span className="font-semibold text-slate-700">Panjar</span>
+                                <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 shrink-0 text-slate-900">
+                                  <span>Rp</span>
+                                  <span>{pwaPanjar.toLocaleString('id-ID')}</span>
+                                </span>
+                              </div>
+                            )}
                             {pwaLateAmt > 0 && (
                               <div className="item-row flex items-center justify-between gap-2 py-1.5">
                                 <span className="font-semibold text-slate-700">Denda Keterlambatan</span>

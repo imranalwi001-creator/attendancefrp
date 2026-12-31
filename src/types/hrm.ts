@@ -1146,6 +1146,7 @@ export interface PayrollSlip {
   bpjsKetenagakerjaan: number;     // % dari baseSalary
   pph21: number;                   // Pajak penghasilan
   otherDeductions: OtherAllowance[]; // Potongan lain-lain
+  panjarDeduction?: number;         // Potongan Panjar (kasbon)
   totalDeductions: number;
 
   // === HASIL ===

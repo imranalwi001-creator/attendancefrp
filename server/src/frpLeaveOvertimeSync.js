@@ -93,6 +93,22 @@ function countWeekdaysInMonth(yearMonth) {
   return workdays;
 }
 
+// Override permanen hari kerja Karyawan Tetap per bulan (tabel hrm_karyawan_tetap_workdays).
+// Jika tidak ada baris untuk user+bulan, dipakai jumlah hari Senin-Jumat bulan tersebut.
+async function loadKaryawanTetapWorkdaysMap(pool, yearMonth) {
+  const map = new Map();
+  try {
+    const res = await pool.query(
+      'SELECT user_id, workdays FROM hrm_karyawan_tetap_workdays WHERE year_month = $1',
+      [yearMonth]
+    );
+    for (const r of res.rows) map.set(r.user_id, Number(r.workdays));
+  } catch (e) {
+    console.warn('[KaryawanTetapWorkdays] Override belum tersedia:', e.message);
+  }
+  return map;
+}
+
 // Baseline resmi dari dokumen Excel Pimpinan:
 // 1. REKAP CUTI RUMAH TANGGA DAN WISMA TAHUN KE 2 (Mar 2026 - Okt 2026)
 const RUMAH_TANGGA_BASELINE = {
@@ -1000,6 +1016,7 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
   );
   const linkedPeriod = periodRes.rows[0] || null;
   const budgetMeta = resolveEffectiveBudgets(targetPayrollMonth, linkedPeriod);
+  const tetapWorkdaysMap = await loadKaryawanTetapWorkdaysMap(pool, targetPayrollMonth);
 
   const otByUser = {};
   for (const r of otRes.rows) {
@@ -1018,7 +1035,9 @@ async function buildPayrollArrearsOvertimeRecap(pool, payrollMonthKey) {
 
       // Kebijakan Direksi PT FRP: Karyawan Tetap (Aslam, Samsi, Takdir) Rp 140.000/hari kerja Senin-Jumat, tanpa lembur & tanpa BPJS.
       if (!isOvertimeEligible) {
-        const workdays = countWeekdaysInMonth(targetPayrollMonth);
+        const workdays = tetapWorkdaysMap.has(p.id)
+          ? tetapWorkdaysMap.get(p.id)
+          : countWeekdaysInMonth(targetPayrollMonth);
         return {
           userId: p.id,
           nip: p.nip,
@@ -1250,6 +1269,7 @@ async function generateBackendPayrollForPeriod(pool, period) {
   const absenceRate = Number(pSettings.absence_deduction_per_day || 155000);
   const lateRatePerMinute = Number(pSettings.late_deduction_per_minute || 1000);
   const workdaysInMonth = countWeekdaysInMonth(targetPayrollMonth);
+  const tetapWorkdaysMap = await loadKaryawanTetapWorkdaysMap(pool, targetPayrollMonth);
 
   const slipsCreated = [];
   const allLinkedOtIds = [];
@@ -1259,8 +1279,11 @@ async function generateBackendPayrollForPeriod(pool, period) {
 
   for (const emp of arrears.employees) {
     const isKaryawanTetap = emp.group === 'KARYAWAN TETAP';
+    const empWorkdays = isKaryawanTetap
+      ? (tetapWorkdaysMap.has(emp.userId) ? tetapWorkdaysMap.get(emp.userId) : (emp.workdaysInMonth ?? workdaysInMonth))
+      : workdaysInMonth;
     const baseSalary = isKaryawanTetap
-      ? workdaysInMonth * KARYAWAN_TETAP_DAILY_RATE
+      ? empWorkdays * KARYAWAN_TETAP_DAILY_RATE
       : (emp.baseSalary || 4045050);
     // Pesangon (1/12 Upah Pokok) hanya untuk Shipment (cash_with_salary), tidak untuk Rumah Tangga / Karyawan Tetap
     const pesangonAmount = !isKaryawanTetap && emp.severanceScheme === 'cash_with_salary'
@@ -1289,7 +1312,7 @@ async function generateBackendPayrollForPeriod(pool, period) {
     const totalBaseDeductions = bpjsKes + bpjsTk + absenceDeduction + lateDeduction;
     const netSalary = Math.max(0, grossIncome - totalBaseDeductions);
     const slipNotes = isKaryawanTetap
-      ? `Gaji Karyawan Tetap Rp 140.000/hari kerja Senin-Jumat (${workdaysInMonth} hk, Denda Telat ${lateMinutes} mnt @ Rp ${lateRatePerMinute.toLocaleString('id-ID')}, Tanpa Lembur & BPJS)`
+      ? `Gaji Karyawan Tetap Rp 140.000/hari kerja Senin-Jumat (${empWorkdays} hk, Denda Telat ${lateMinutes} mnt @ Rp ${lateRatePerMinute.toLocaleString('id-ID')}, Tanpa Lembur & BPJS)`
       : `Lembur disinkronkan dari periode kerja ${arrears.sourceOvertimeMonth} (Sistem Bulan Mundur N-1)`;
 
     const slipRes = await pool.query(`
@@ -1323,8 +1346,8 @@ async function generateBackendPayrollForPeriod(pool, period) {
         bpjs_kesehatan_keluarga_deduction = COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0),
         bpjs_ketenagakerjaan_deduction = EXCLUDED.bpjs_ketenagakerjaan_deduction,
         tax_deduction = 0,
-        total_deductions = EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0) + COALESCE(hrm_payroll_slips.arrears_absence_deduction, 0),
-        net_salary = GREATEST(0, EXCLUDED.gross_income - (EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0) + COALESCE(hrm_payroll_slips.arrears_absence_deduction, 0))),
+        total_deductions = EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0) + COALESCE(hrm_payroll_slips.arrears_absence_deduction, 0) + COALESCE(hrm_payroll_slips.panjar_deduction, 0),
+        net_salary = GREATEST(0, EXCLUDED.gross_income - (EXCLUDED.total_deductions + COALESCE(hrm_payroll_slips.bpjs_kesehatan_keluarga_deduction, 0) + COALESCE(hrm_payroll_slips.arrears_absence_deduction, 0) + COALESCE(hrm_payroll_slips.panjar_deduction, 0))),
         alpa_days = EXCLUDED.alpa_days,
         alpa_rate = EXCLUDED.alpa_rate,
         notes = EXCLUDED.notes,

@@ -110,11 +110,15 @@ export const HrmSalarySlipModal: React.FC<HrmSalarySlipModalProps> = ({ slip, op
   const pesangonVal = Number(slip.otherAllowances?.[0]?.amount || 0);
   const totalPendapatanVal = upahVal + lemburVal + pesangonVal;
 
-  const bpjsTkVal = 121351; // Resmi: 3% (121.351)
-  const bpjsKesVal = 40450;  // Resmi: 1% (40.450)
+  const bpjsTkVal = Number(slip.bpjsKetenagakerjaan ?? 121351); // Resmi: 3%
+  const bpjsKesVal = Number(slip.bpjsKesehatan ?? 40450);  // Resmi: 1%
   const alpaDays = slip.absentCount || 0;
   const alpaVal = Number(slip.absenceDeduction || 0);
-  const totalPotonganVal = 161802 + alpaVal;
+  const panjarVal = Number(slip.panjarDeduction || 0);
+  const totalPotonganVal =
+    slip.totalDeductions !== undefined
+      ? Number(slip.totalDeductions || 0)
+      : bpjsTkVal + bpjsKesVal + alpaVal + panjarVal;
 
   const jumlahGajiVal = totalPendapatanVal - totalPotonganVal;
   const periodMonthName = (slip.periodLabel || 'November 2026').split(' ')[0];
@@ -264,19 +268,30 @@ export const HrmSalarySlipModal: React.FC<HrmSalarySlipModalProps> = ({ slip, op
                             <span className="w-20 text-right">{bpjsKesVal.toLocaleString('id-ID')}</span>
                           </div>
                         </div>
-                        <div className="item-row flex items-center justify-between">
-                          <div className="flex items-center flex-1 pr-2">
-                            <span className="font-semibold">Presensi / Alpa</span>
-                            <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
-                              <span>:</span>
-                              <span className="font-normal">{alpaDays > 0 ? `${alpaDays} Hari @` : 'Hari  @'}</span>
+                        {alpaVal > 0 && (
+                          <div className="item-row flex items-center justify-between">
+                            <div className="flex items-center flex-1 pr-2">
+                              <span className="font-semibold">Mangkir</span>
+                              <div className="flex-1 flex justify-center items-center gap-1.5 font-semibold">
+                                <span>:</span>
+                                <span className="font-normal">{alpaDays > 0 ? `${alpaDays} Hari @` : 'Hari  @'}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center font-mono font-bold">
+                              <span>: Rp</span>
+                              <span className="w-20 text-right">{alpaVal.toLocaleString('id-ID')}</span>
                             </div>
                           </div>
-                          <div className="flex items-center font-mono font-bold">
-                            <span>: Rp</span>
-                            <span className="w-20 text-right">{alpaVal > 0 ? alpaVal.toLocaleString('id-ID') : '-'}</span>
+                        )}
+                        {panjarVal > 0 && (
+                          <div className="item-row flex items-center justify-between">
+                            <span className="font-semibold">Panjar</span>
+                            <div className="flex items-center font-mono font-bold">
+                              <span>: Rp</span>
+                              <span className="w-20 text-right">{panjarVal.toLocaleString('id-ID')}</span>
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
                     </div>
                     <div className="total-row border-t-2 border-black py-2 px-3 flex items-center justify-between font-black text-xs bg-slate-50/30">
@@ -337,7 +352,12 @@ export const HrmSalarySlipModal: React.FC<HrmSalarySlipModalProps> = ({ slip, op
                     <div className="p-3 space-y-1.5">
                       <div className="flex justify-between"><span>BPJS TK 3%</span><span className="font-mono">Rp {bpjsTkVal.toLocaleString('id-ID')}</span></div>
                       <div className="flex justify-between"><span>BPJS Kesehatan 1%</span><span className="font-mono">Rp {bpjsKesVal.toLocaleString('id-ID')}</span></div>
-                      <div className="flex justify-between"><span>Alpa ({alpaDays} Hari)</span><span className="font-mono">Rp {alpaVal.toLocaleString('id-ID')}</span></div>
+                      {alpaVal > 0 && (
+                        <div className="flex justify-between"><span>Mangkir ({alpaDays} Hari)</span><span className="font-mono">Rp {alpaVal.toLocaleString('id-ID')}</span></div>
+                      )}
+                      {panjarVal > 0 && (
+                        <div className="flex justify-between"><span>Panjar</span><span className="font-mono">Rp {panjarVal.toLocaleString('id-ID')}</span></div>
+                      )}
                       <div className="flex justify-between font-bold border-t pt-1.5"><span>Total Potongan</span><span className="font-mono">Rp {totalPotonganVal.toLocaleString('id-ID')}</span></div>
                     </div>
                   </div>

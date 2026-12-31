@@ -5523,9 +5523,10 @@ app.get('/api/payroll/my-slip', async (req, res) => {
 
     const alpaAmount = Number(row.absence_deduction || 0);
     const lateAmount = Number(row.late_deduction || 0);
+    const panjarAmount = Number(row.panjar_deduction || 0);
     const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + lateAmount + arrearsAbsenceDeduction);
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + lateAmount + arrearsAbsenceDeduction + panjarAmount);
     const netSalary = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (calculatedGross - totalDeductions);
@@ -5574,13 +5575,15 @@ app.get('/api/payroll/my-slip', async (req, res) => {
       alpaDays: Number(row.alpa_days || 0),
       alpaRate: Number(row.alpa_rate || 0),
       alpaAmount: alpaAmount,
+      panjarAmount: panjarAmount,
       totalDeductions: totalDeductions,
       deductions: [
         { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTk },
         { label: 'BPJS Kesehatan 1%', amount: bpjsKes },
         ...(bpjsKesKeluarga > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKeluarga }] : []),
-        ...(arrearsAbsenceDeduction > 0 ? [{ label: `Potongan Alpa Bulan Sebelumnya (${arrearsAbsenceDays} Hari)`, amount: arrearsAbsenceDeduction }] : []),
-        { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaAmount }
+        ...(arrearsAbsenceDeduction > 0 ? [{ label: `Mangkir (${arrearsAbsenceDays} Hari)`, amount: arrearsAbsenceDeduction }] : []),
+        ...(alpaAmount > 0 ? [{ label: `Mangkir (${row.alpa_days || 0} Hari)`, amount: alpaAmount }] : []),
+        ...(panjarAmount > 0 ? [{ label: 'Panjar', amount: panjarAmount }] : [])
       ],
       // HASIL
       netSalary: netSalary,
@@ -5628,7 +5631,9 @@ app.put('/api/payroll/slips/:id/bpjs-keluarga', async (req, res) => {
       Number(slip.bpjs_kesehatan_deduction || 0) +
       Number(slip.bpjs_ketenagakerjaan_deduction || 0) +
       Number(slip.absence_deduction || 0) +
-      Number(slip.late_deduction || 0);
+      Number(slip.late_deduction || 0) +
+      Number(slip.arrears_absence_deduction || 0) +
+      Number(slip.panjar_deduction || 0);
     const totalDeductions = baseDed + amount;
     const grossIncome = Number(slip.gross_income || 0);
     const netSalary = Math.max(0, grossIncome - totalDeductions);
@@ -14754,9 +14759,10 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
 
     const alpaVal = Number(row.absence_deduction || 0);
     const lateVal = Number(row.late_deduction || 0);
+    const panjarVal = Number(row.panjar_deduction || 0);
     const totDeductVal = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTkVal + bpjsKesVal + bpjsKesKelVal + alpaVal + lateVal + arrearsAbsenceDeductionVal);
+      : (bpjsTkVal + bpjsKesVal + bpjsKesKelVal + alpaVal + lateVal + arrearsAbsenceDeductionVal + panjarVal);
     const netVal = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (grossVal - totDeductVal);
@@ -14804,13 +14810,15 @@ app.get('/api/payroll/slip/:userId', async (req, res) => {
         alpaDays: Number(row.alpa_days || 0),
         alpaRate: Number(row.alpa_rate || 155000),
         alpaAmount: alpaVal,
+        panjarAmount: panjarVal,
         totalDeductions: totDeductVal,
         deductions: [
           { label: 'BPJS Ketenagakerjaan 3%', amount: bpjsTkVal },
           { label: 'BPJS Kesehatan 1%', amount: bpjsKesVal },
           ...(bpjsKesKelVal > 0 ? [{ label: 'BPJS Kesehatan Keluarga', amount: bpjsKesKelVal }] : []),
-          ...(arrearsAbsenceDeductionVal > 0 ? [{ label: `Potongan Alpa Bulan Sebelumnya (${arrearsAbsenceDaysVal} Hari)`, amount: arrearsAbsenceDeductionVal }] : []),
-          { label: `Presensi / Alpa (${row.alpa_days || 0} Hari)`, amount: alpaVal }
+          ...(arrearsAbsenceDeductionVal > 0 ? [{ label: `Mangkir (${arrearsAbsenceDaysVal} Hari)`, amount: arrearsAbsenceDeductionVal }] : []),
+          ...(alpaVal > 0 ? [{ label: `Mangkir (${row.alpa_days || 0} Hari)`, amount: alpaVal }] : []),
+          ...(panjarVal > 0 ? [{ label: 'Panjar', amount: panjarVal }] : [])
         ],
         netSalary: netVal,
         notes: row.notes || 'Slip gaji resmi PT. FAWWAZ RESKI PERWIRA'
@@ -14898,9 +14906,10 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
     const alpaDays = Number(row.alpa_days || 0);
     const alpaRate = Number(row.alpa_rate || 155000);
     const alpaAmount = Number(row.absence_deduction || 0);
+    const panjarAmount = Number(row.panjar_deduction || 0);
     const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
       ? Number(row.total_deductions)
-      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + arrearsAbsenceDeduction);
+      : (bpjsTk + bpjsKes + bpjsKesKeluarga + alpaAmount + arrearsAbsenceDeduction + panjarAmount);
     const netSalary = row.net_salary !== undefined && row.net_salary !== null
       ? Number(row.net_salary)
       : (grossEarnings - totalDeductions);
@@ -15274,11 +15283,21 @@ app.get('/api/payroll/slip/:userId/print', async (req, res) => {
             <span class="col-sep">:</span>
             <span class="col-val">Rp ${fmt(bpjsKesKeluarga)}</span>
           </div>` : ''}
-          <div class="col-row">
-            <span class="col-label">Presensi / Alpa${alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}</span>
+          ${alpaAmount > 0 ? `<div class="col-row">
+            <span class="col-label">Mangkir${alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}</span>
             <span class="col-sep">:</span>
-            <span class="col-val">${alpaAmount > 0 ? 'Rp ' + fmt(alpaAmount) : 'Rp &nbsp; &nbsp; &nbsp; -'}</span>
-          </div>
+            <span class="col-val">Rp ${fmt(alpaAmount)}</span>
+          </div>` : ''}
+          ${arrearsAbsenceDeduction > 0 ? `<div class="col-row">
+            <span class="col-label">Mangkir${Number(row.arrears_absence_days || 0) > 0 ? ` (${row.arrears_absence_days} Hari)` : ''}</span>
+            <span class="col-sep">:</span>
+            <span class="col-val">Rp ${fmt(arrearsAbsenceDeduction)}</span>
+          </div>` : ''}
+          ${panjarAmount > 0 ? `<div class="col-row">
+            <span class="col-label">Panjar</span>
+            <span class="col-sep">:</span>
+            <span class="col-val">Rp ${fmt(panjarAmount)}</span>
+          </div>` : ''}
         </div>
         <div class="col-footer">
           <span class="footer-label">Total Potongan</span>

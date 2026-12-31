@@ -689,6 +689,30 @@ export async function initDb() {
       ADD COLUMN IF NOT EXISTS arrears_absence_deduction BIGINT DEFAULT 0,
       ADD COLUMN IF NOT EXISTS arrears_absence_days INT DEFAULT 0;
 
+      -- Potongan Panjar (kasbon) pada Slip Gaji Resmi
+      ALTER TABLE hrm_payroll_slips
+      ADD COLUMN IF NOT EXISTS panjar_deduction BIGINT DEFAULT 0;
+
+      -- Hitungan hari kerja permanen per bulan untuk 3 Karyawan Tetap (override jumlah hari Senin-Jumat)
+      CREATE TABLE IF NOT EXISTS hrm_karyawan_tetap_workdays (
+        user_id UUID NOT NULL REFERENCES hrm_profiles(id) ON DELETE CASCADE,
+        year_month VARCHAR(7) NOT NULL,
+        workdays INT NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (user_id, year_month)
+      );
+
+      -- Data Desember 2026: Takdir 23 hari kerja, Aslam & Samsi 21 hari kerja
+      INSERT INTO hrm_karyawan_tetap_workdays (user_id, year_month, workdays)
+      SELECT v.user_id::uuid, '2026-12', v.workdays
+      FROM (VALUES
+        ('0a49f92e-5733-4b72-947c-7361f9490632', 23),
+        ('ebf10b16-ab2f-4b53-ab22-b3ffc00694db', 21),
+        ('2ce41a19-0c65-45d3-913e-a68a02203fe2', 21)
+      ) AS v(user_id, workdays)
+      WHERE EXISTS (SELECT 1 FROM hrm_profiles p WHERE p.id = v.user_id::uuid)
+      ON CONFLICT (user_id, year_month) DO NOTHING;
+
       -- Overtime proof photo and Pimpinan forwarding
       ALTER TABLE hrm_overtime_records
       ADD COLUMN IF NOT EXISTS task_photo_url TEXT;

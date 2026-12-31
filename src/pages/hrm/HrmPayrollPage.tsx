@@ -337,10 +337,11 @@ const PrintSlipModal: React.FC<{
   const alpaDays = slip.absentCount || 0;
   const alpaVal = Number(slip.absenceDeduction || 0);
   const lateVal = Number(slip.lateDeduction || 0);
+  const panjarVal = Number(slip.panjarDeduction || 0);
   const totalPotonganVal =
     slip.totalDeductions !== undefined
       ? Number(slip.totalDeductions || 0)
-      : bpjsTkVal + bpjsKesVal + alpaVal + lateVal;
+      : bpjsTkVal + bpjsKesVal + alpaVal + lateVal + panjarVal;
 
   const jumlahGajiVal =
     slip.netSalary !== undefined
@@ -545,15 +546,26 @@ const PrintSlipModal: React.FC<{
                             </div>
                           ) : null
                         ))}
-                        <div className={`item-row flex items-center justify-between py-1.5 ${lateVal > 0 ? 'border-b border-dotted border-slate-300' : ''}`}>
-                          <span className="font-semibold text-slate-700">
-                            Presensi / Alpa{alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}
-                          </span>
-                          <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
-                            <span>Rp</span>
-                            <span>{alpaVal > 0 ? alpaVal.toLocaleString('id-ID') : '-'}</span>
-                          </span>
-                        </div>
+                        {alpaVal > 0 && (
+                          <div className={`item-row flex items-center justify-between py-1.5 border-b border-dotted border-slate-300`}>
+                            <span className="font-semibold text-slate-700">
+                              Mangkir{alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}
+                            </span>
+                            <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                              <span>Rp</span>
+                              <span>{alpaVal.toLocaleString('id-ID')}</span>
+                            </span>
+                          </div>
+                        )}
+                        {panjarVal > 0 && (
+                          <div className={`item-row flex items-center justify-between py-1.5 ${lateVal > 0 ? 'border-b border-dotted border-slate-300' : ''}`}>
+                            <span className="font-semibold text-slate-700">Panjar</span>
+                            <span className="amt font-mono tabular-nums font-bold inline-flex justify-between w-28 text-slate-900">
+                              <span>Rp</span>
+                              <span>{panjarVal.toLocaleString('id-ID')}</span>
+                            </span>
+                          </div>
+                        )}
                         {lateVal > 0 && (
                           <div className="item-row flex items-center justify-between py-1.5">
                             <span className="font-semibold text-slate-700">Denda Keterlambatan</span>
@@ -660,7 +672,12 @@ const PrintSlipModal: React.FC<{
                       {lateVal > 0 && (
                         <div className="flex justify-between"><span>Denda Keterlambatan</span><span className="font-mono">Rp {lateVal.toLocaleString('id-ID')}</span></div>
                       )}
-                      <div className="flex justify-between"><span>Alpa ({alpaDays} Hari)</span><span className="font-mono">Rp {alpaVal.toLocaleString('id-ID')}</span></div>
+                      {alpaVal > 0 && (
+                        <div className="flex justify-between"><span>Mangkir{alpaDays > 0 ? ` (${alpaDays} Hari)` : ''}</span><span className="font-mono">Rp {alpaVal.toLocaleString('id-ID')}</span></div>
+                      )}
+                      {panjarVal > 0 && (
+                        <div className="flex justify-between"><span>Panjar</span><span className="font-mono">Rp {panjarVal.toLocaleString('id-ID')}</span></div>
+                      )}
                       <div className="flex justify-between font-bold border-t pt-1.5"><span>Total Potongan</span><span className="font-mono">Rp {totalPotonganVal.toLocaleString('id-ID')}</span></div>
                     </div>
                   </div>
@@ -1115,9 +1132,10 @@ export const HrmPayrollPage: React.FC = () => {
               ? [{ name: 'BPJS Kesehatan Keluarga', amount: Number(s.bpjs_kesehatan_keluarga_deduction) }]
               : []),
             ...(Number(s.arrears_absence_deduction || 0) > 0
-              ? [{ name: `Potongan Alpa November 2026 (${Number(s.arrears_absence_days || 0)} Hari)`, amount: Number(s.arrears_absence_deduction) }]
+              ? [{ name: `Mangkir (${Number(s.arrears_absence_days || 0)} Hari)`, amount: Number(s.arrears_absence_deduction) }]
               : []),
           ],
+          panjarDeduction: Number(s.panjar_deduction || 0),
           totalDeductions: Number(s.total_deductions || 0),
           netSalary: Number(s.net_salary || 0),
           workingDays: 22,
