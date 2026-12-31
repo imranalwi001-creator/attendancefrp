@@ -19258,11 +19258,37 @@ async function runYearEndAutoClose() {
     );
     if ((slipCountRes.rows[0]?.c || 0) === 0) return 0;
 
+    // Reset data awal tahun: kuota cuti, izin, sakit, lembur.
+    // Berlaku hanya untuk kelompok SHIPMENT dan KARYAWAN TETAP.
+    // Kelompok RUMAH TANGGA tetap melanjutkan kuota cuti yang tersisa sampai masa kontrak habis.
+    const profRes = await pool.query(
+      'SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days, operational_group FROM hrm_profiles WHERE is_active = true'
+    );
+    for (const p of profRes.rows) {
+      const group = classifyFrpGroup(p);
+      if (group === 'OTHER') continue;
+      // Hanya SHIPMENT dan KARYAWAN TETAP yang direset.
+      // RUMAH TANGGA tetap melanjutkan kuota cuti yang tersisa sampai masa kontrak habis (tidak direset).
+      if (group === 'RUMAH TANGGA') continue;
+
+      // SHIPMENT & KARYAWAN TETAP: reset kuota cuti ke 12+2 = 14, penggunaan 0.
+      await pool.query(
+        'UPDATE hrm_profiles SET annual_leave_quota = 14, used_leave_days = 0, updated_at = NOW() WHERE id = $1',
+        [p.id]
+      );
+      // Bersihkan ledger cuti lama dan permohonan cuti/izin/sakit tahun lama agar saldo baru bersih.
+      await pool.query('DELETE FROM hrm_leave_ledger WHERE user_id = $1', [p.id]);
+      await pool.query(
+        "DELETE FROM hrm_leave_requests WHERE user_id = $1 AND start_date < DATE '2027-01-01'",
+        [p.id]
+      );
+    }
+
     await pool.query("UPDATE hrm_payroll_periods SET status = 'paid', updated_at = NOW() WHERE id = $1", [period.id]);
     await pool.query("UPDATE hrm_payroll_slips SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE period_id = $1", [period.id]);
     await pool.query("UPDATE hrm_overtime_records SET payment_status = 'paid', updated_at = NOW() WHERE payroll_period_id = $1", [period.id]);
 
-    console.log(`[Year-End Auto-Close] Periode ${period.period_label} otomatis ditandai PAID setelah Shift III 31 Des 2026 berakhir.`);
+    console.log(`[Year-End Auto-Close] Periode ${period.period_label} otomatis ditandai PAID setelah Shift III 31 Des 2026 berakhir. Reset kuota cuti & ledger untuk SHIPMENT + KARYAWAN TETAP; RUMAH TANGGA melanjutkan sisa kuota.`);
     return 1;
   } catch (err) {
     console.error('[Year-End Auto-Close Error]:', err.message);
