@@ -14494,6 +14494,23 @@ app.post('/api/payroll/periods', async (req, res) => {
   }
 });
 
+// GET /api/payroll/karyawan-tetap-workdays - Hitungan hari kerja permanen Karyawan Tetap per bulan
+app.get('/api/payroll/karyawan-tetap-workdays', async (req, res) => {
+  try {
+    const month = req.query.month ? String(req.query.month) : null;
+    const result = month
+      ? await pool.query('SELECT user_id, year_month, workdays FROM hrm_karyawan_tetap_workdays WHERE year_month = $1 ORDER BY user_id', [month])
+      : await pool.query('SELECT user_id, year_month, workdays FROM hrm_karyawan_tetap_workdays ORDER BY year_month, user_id');
+    res.json({
+      success: true,
+      data: result.rows.map((r) => ({ userId: r.user_id, yearMonth: r.year_month, workdays: Number(r.workdays) })),
+    });
+  } catch (err) {
+    console.error('[KaryawanTetapWorkdays] Error:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/payroll/periods/:id/generate - Generate slip & sinkron lembur bulan mundur (N-1) ke PostgreSQL
 app.post('/api/payroll/periods/:id/generate', async (req, res) => {
   try {

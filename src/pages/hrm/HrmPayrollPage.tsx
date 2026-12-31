@@ -82,6 +82,7 @@ import {
 } from 'lucide-react';
 import { HrmSpecialOctoberPayrollReport } from '@/components/hrm/HrmSpecialOctoberPayrollReport';
 import { HrmTimeSheetPdfModal, TimeSheetGroupOption } from '@/components/hrm/HrmTimeSheetPdfModal';
+import { useKaryawanTetapWorkdays, getKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -1016,6 +1017,7 @@ export const HrmPayrollPage: React.FC = () => {
   const [liveMonthOvertimes, setLiveMonthOvertimes] = useState<any[]>([]);
   const [liveMonthSyncedAt, setLiveMonthSyncedAt] = useState<string>('');
   const [timesheetAttSummary, setTimesheetAttSummary] = useState<Record<string, { totalHadir: number; countA: number; countSK: number; countI: number; countCT: number }>>({});
+  useKaryawanTetapWorkdays();
 
   const openMonthlyTimeSheet = (grp: TimeSheetGroupOption) => {
     setTimeSheetInitialGroup(grp);
@@ -1492,6 +1494,59 @@ export const HrmPayrollPage: React.FC = () => {
     };
   }, [activePeriodYm, loadLiveMonthGroupData]);
 
+  // Statistik presensi per karyawan (HK, A, SK, I, CT, total menit telat) untuk bulan periode aktif
+  const attendanceStatsByUser = useMemo(() => {
+    const lateByUser: Record<string, number> = {};
+    const fallbackByUser: Record<string, { totalHadir: number; countA: number; countSK: number; countI: number; countCT: number }> = {};
+    for (const a of liveMonthAttendances) {
+      const uid = a.userId || a.user_id;
+      if (!uid) continue;
+      const dt = String(a.attendanceDateStr || a.attendance_date || a.attendanceDate || a.date || '').slice(0, 7);
+      if (dt && dt !== activePeriodYm) continue;
+      const lm = Number(a.lateMinutes ?? a.late_minutes ?? 0);
+      if (lm > 0) lateByUser[uid] = (lateByUser[uid] || 0) + lm;
+      if (!timesheetAttSummary[uid]) {
+        if (!fallbackByUser[uid]) fallbackByUser[uid] = { totalHadir: 0, countA: 0, countSK: 0, countI: 0, countCT: 0 };
+        const st = String(a.status || '').toLowerCase().trim();
+        const dtDay = String(a.attendanceDateStr || a.attendance_date || a.attendanceDate || a.date || '').slice(0, 10);
+        if (dtDay >= `${activePeriodYm}-01`) {
+          if (st === 'cuti' || st.includes('cuti')) fallbackByUser[uid].countCT += 1;
+          else if (st === 'sakit' || st.includes('sakit')) fallbackByUser[uid].countSK += 1;
+          else if (st === 'izin' || st.includes('izin')) fallbackByUser[uid].countI += 1;
+          else if (st === 'mangkir' || st === 'alpa' || st === 'alfa') fallbackByUser[uid].countA += 1;
+          else if (st === 'hadir' || st === 'terlambat' || st === 'present' || a.clock_in || a.clockIn) fallbackByUser[uid].totalHadir += 1;
+        }
+      }
+    }
+    const out: Record<string, { totalHadir: number; countA: number; countSK: number; countI: number; countCT: number; totalLateMinutes: number }> = {};
+    const keys = new Set([...Object.keys(timesheetAttSummary), ...Object.keys(lateByUser), ...Object.keys(fallbackByUser)]);
+    for (const uid of keys) {
+      const s = timesheetAttSummary[uid];
+      const fb = fallbackByUser[uid];
+      out[uid] = {
+        totalHadir: s ? s.totalHadir : fb ? fb.totalHadir : 0,
+        countA: s ? s.countA : fb ? fb.countA : 0,
+        countSK: s ? s.countSK : fb ? fb.countSK : 0,
+        countI: s ? s.countI : fb ? fb.countI : 0,
+        countCT: s ? s.countCT : fb ? fb.countCT : 0,
+        totalLateMinutes: lateByUser[uid] || 0,
+      };
+    }
+    return out;
+  }, [timesheetAttSummary, liveMonthAttendances, activePeriodYm]);
+
+  const resolveSlipWorkdays = useCallback(
+    (slip: PayrollSlip) => {
+      const l1 = attendanceStatsByUser[slip.userId];
+      const grp = resolveFrpGroup(slip);
+      if (grp === 'KARYAWAN TETAP') {
+        return getKaryawanTetapWorkdays(slip.userId, activePeriodYm, l1?.totalHadir ?? 0);
+      }
+      return l1 ? l1.totalHadir : 0;
+    },
+    [attendanceStatsByUser, activePeriodYm]
+  );
+
   // Ringkasan Real-Time per 3 Kelompok Resmi (Presensi + Lembur + Potongan + Gaji Bersih)
   const liveGroupCardsData = useMemo(() => {
     const map: Record<
@@ -1850,7 +1905,8 @@ export const HrmPayrollPage: React.FC = () => {
       ];
 
       const body = filteredSlips.map((sl, idx) => {
-        const l1 = timesheetAttSummary[sl.userId];
+        const l1 = attendanceStatsByUser[sl.userId];
+        const slipWorkdays = resolveSlipWorkdays(sl);
         const pesangon = Number(sl.otherAllowances?.[0]?.amount || 0);
         const bpjsKel = (sl.otherDeductions || []).find((d: any) =>
           String(d?.name || '').toLowerCase().includes('keluarga')
@@ -1867,12 +1923,12 @@ export const HrmPayrollPage: React.FC = () => {
           idx + 1,
           sl.userNip,
           sl.userName,
-          l1 ? l1.totalHadir : '-',
-          l1 ? (l1.countA > 0 ? l1.countA : '-') : (Number(sl.absentCount || 0) > 0 ? sl.absentCount : '-'),
+          slipWorkdays > 0 ? slipWorkdays : '-',
+          l1 ? (l1.countA > 0 ? l1.countA : (Number(sl.absentCount || 0) > 0 ? sl.absentCount : '-')) : (Number(sl.absentCount || 0) > 0 ? sl.absentCount : '-'),
           l1 ? (l1.countSK > 0 ? l1.countSK : '-') : '-',
           l1 ? (l1.countI > 0 ? l1.countI : '-') : '-',
           l1 ? (l1.countCT > 0 ? l1.countCT : '-') : '-',
-          sl.totalLateMinutes > 0 ? `${sl.totalLateMinutes}m` : '-',
+          Number(l1?.totalLateMinutes || 0) > 0 ? `${l1!.totalLateMinutes}m` : '-',
           `Rp ${Number(sl.baseSalary || 0).toLocaleString('id-ID')}`,
           pesangon > 0 ? `Rp ${pesangon.toLocaleString('id-ID')}` : '-',
           `Rp ${Number(sl.overtimePay || 0).toLocaleString('id-ID')}`,
@@ -1918,12 +1974,12 @@ export const HrmPayrollPage: React.FC = () => {
       );
       const totalPot = filteredSlips.reduce((s, sl) => s + Number(sl.totalDeductions || 0), 0);
       const totalNet = filteredSlips.reduce((s, sl) => s + Number(sl.netSalary || 0), 0);
-      const totalJmlHk = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.totalHadir || 0), 0);
-      const totalA = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countA || 0), 0);
-      const totalSK = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countSK || 0), 0);
-      const totalI = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countI || 0), 0);
-      const totalCT = filteredSlips.reduce((s, sl) => s + (timesheetAttSummary[sl.userId]?.countCT || 0), 0);
-      const totalLateMnt = filteredSlips.reduce((s, sl) => s + Number(sl.totalLateMinutes || 0), 0);
+      const totalJmlHk = filteredSlips.reduce((s, sl) => s + resolveSlipWorkdays(sl), 0);
+      const totalA = filteredSlips.reduce((s, sl) => s + Math.max(attendanceStatsByUser[sl.userId]?.countA || 0, Number(sl.absentCount || 0)), 0);
+      const totalSK = filteredSlips.reduce((s, sl) => s + (attendanceStatsByUser[sl.userId]?.countSK || 0), 0);
+      const totalI = filteredSlips.reduce((s, sl) => s + (attendanceStatsByUser[sl.userId]?.countI || 0), 0);
+      const totalCT = filteredSlips.reduce((s, sl) => s + (attendanceStatsByUser[sl.userId]?.countCT || 0), 0);
+      const totalLateMnt = filteredSlips.reduce((s, sl) => s + Number(attendanceStatsByUser[sl.userId]?.totalLateMinutes || 0), 0);
       const totalPesangon = filteredSlips.reduce((s, sl) => s + Number(sl.otherAllowances?.[0]?.amount || 0), 0);
       const totalBpjsKes = filteredSlips.reduce((s, sl) => s + Number(sl.bpjsKesehatan || 0), 0);
       const totalBpjsKel = filteredSlips.reduce(
@@ -2778,10 +2834,8 @@ export const HrmPayrollPage: React.FC = () => {
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
                       <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-center w-12 align-middle">No.</TableHead>
                       <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Karyawan</TableHead>
-                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Kelompok</TableHead>
-                      <TableHead rowSpan={2} className="text-xs font-bold text-foreground align-middle">Divisi</TableHead>
                       <TableHead rowSpan={2} className="text-[11px] font-bold text-foreground text-center align-middle bg-sky-50/60 dark:bg-sky-950/30">Jumlah Hari Kerja</TableHead>
-                      <TableHead colSpan={4} className="text-[11px] font-bold text-foreground text-center border-b border-border/60 bg-sky-50/60 dark:bg-sky-950/30">KET.</TableHead>
+                      <TableHead colSpan={5} className="text-[11px] font-bold text-foreground text-center border-b border-border/60 bg-sky-50/60 dark:bg-sky-950/30">KET.</TableHead>
                       <TableHead rowSpan={2} className="text-xs font-bold text-foreground text-right align-middle">
                         {filterSlipGroup === 'RUMAH TANGGA' ? 'Upah' : 'Nilai Upah'}
                       </TableHead>
@@ -2806,6 +2860,7 @@ export const HrmPayrollPage: React.FC = () => {
                       <TableHead className="text-[10.5px] font-bold text-amber-700 text-center w-9">SK</TableHead>
                       <TableHead className="text-[10.5px] font-bold text-blue-700 text-center w-9">I</TableHead>
                       <TableHead className="text-[10.5px] font-bold text-emerald-700 text-center w-9">CT</TableHead>
+                      <TableHead className="text-[10.5px] font-bold text-orange-700 text-center w-12" title="Total menit terlambat bulan berjalan">TELAT</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -2813,7 +2868,7 @@ export const HrmPayrollPage: React.FC = () => {
                       const slipGroup = resolveFrpGroup(slip);
                       const arrearsInfo = slip.periodId === activeSummaryPeriod?.id ? arrearsHoursByUserId.get(slip.userId) : undefined;
                       const bpjsKelVal = Number(slip.otherDeductions?.[0]?.amount || 0);
-                      const l1 = timesheetAttSummary[slip.userId];
+                      const l1 = attendanceStatsByUser[slip.userId];
                       return (
                       <TableRow key={slip.id} className="hover:bg-muted/20">
                         <TableCell className="text-center text-xs font-mono text-muted-foreground">
@@ -2830,13 +2885,11 @@ export const HrmPayrollPage: React.FC = () => {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell>{groupBadge(slipGroup)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{slip.divisionName || '-'}</TableCell>
                         <TableCell className="text-xs text-center font-mono font-bold text-foreground">
-                          {l1 ? l1.totalHadir : '-'}
+                          {resolveSlipWorkdays(slip) > 0 ? resolveSlipWorkdays(slip) : '-'}
                         </TableCell>
                         <TableCell className="text-xs text-center font-mono text-rose-700">
-                          {l1 ? l1.countA : '-'}
+                          {l1 && l1.countA > 0 ? l1.countA : Number(slip.absentCount || 0) > 0 ? slip.absentCount : '-'}
                         </TableCell>
                         <TableCell className="text-xs text-center font-mono text-amber-700">
                           {l1 ? l1.countSK : '-'}
@@ -2846,6 +2899,9 @@ export const HrmPayrollPage: React.FC = () => {
                         </TableCell>
                         <TableCell className="text-xs text-center font-mono text-emerald-700">
                           {l1 ? l1.countCT : '-'}
+                        </TableCell>
+                        <TableCell className="text-xs text-center font-mono text-orange-700">
+                          {Number(l1?.totalLateMinutes || 0) > 0 ? `${l1!.totalLateMinutes}m` : '-'}
                         </TableCell>
                         <TableCell className="text-xs text-right font-mono text-muted-foreground">
                           {fmtRp(slip.baseSalary)}

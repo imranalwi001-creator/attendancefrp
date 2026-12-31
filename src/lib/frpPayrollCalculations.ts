@@ -1,4 +1,5 @@
 import { AttendanceRecord, EmployeeCategoryGroup, UserProfile, getEmployeeCategoryGroup } from '@/types/hrm';
+import { getKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 
 export const KARYAWAN_TETAP_DAILY_RATE = 140000;
 export const STANDARD_BASE_SALARY = 4045050;
@@ -101,7 +102,10 @@ export function calculateFrpEmployeeRealtimePay(params: {
   const { user, month, attendances, monthOvertimePay, absenceDeductionRate = DEFAULT_ABSENCE_DEDUCTION_RATE } = params;
   const group = getEmployeeCategoryGroup(user);
   const isKaryawanTetap = group === 'KARYAWAN TETAP';
-  const workdaysInMonth = countWeekdaysInMonth(month);
+  const defaultWorkdays = countWeekdaysInMonth(month);
+  const workdaysInMonth = isKaryawanTetap
+    ? getKaryawanTetapWorkdays(user.id, month, defaultWorkdays)
+    : defaultWorkdays;
 
   const alpaDates = new Set<string>();
   for (const a of attendances || []) {

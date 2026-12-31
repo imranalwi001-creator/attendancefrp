@@ -54,6 +54,7 @@ import {
   getNextYearMonth,
   getPreviousYearMonth,
 } from '@/lib/frpPayrollCalculations';
+import { useKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 import { getTodayDateStr } from '@/services/hrmService';
 import { toast } from 'sonner';
 import { HrmTimeSheetPdfModal } from '@/components/hrm/HrmTimeSheetPdfModal';
@@ -353,6 +354,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
   }, [livePayrollPeriods, livePayrollSlips, selectedMonth, nextPayrollMonth]);
 
   // ─── 1. PERHITUNGAN LENGKAP DETAIL BULANAN PER KARYAWAN ───
+  const tetapWorkdaysVersion = useKaryawanTetapWorkdays();
   const employeeFinancialList = useMemo(() => {
     return officialEmps.map((u, idx) => {
       const cat = getEmployeeCategoryGroup(u);
@@ -626,7 +628,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
         hasSlipSync: Boolean(authSlip),
       };
     });
-  }, [officialEmps, normalizedOvertimes, schedules, attendances, leaves, todayStr, selectedMonth, arrearsMonth, selectedMonthLabel, selectedMonthSlipsMap, nextMonthSlipsMap, arrearsRecapMap, nextRecapMap]);
+  }, [officialEmps, normalizedOvertimes, schedules, attendances, leaves, todayStr, selectedMonth, arrearsMonth, selectedMonthLabel, selectedMonthSlipsMap, nextMonthSlipsMap, arrearsRecapMap, nextRecapMap, tetapWorkdaysVersion]);
 
   // ─── 2. REKAPAN LEMBUR & KINERJA PER KELOMPOK (3 KELOMPOK RESMI PT FRP) ───
   const divisionRecap = useMemo(() => {
@@ -1741,7 +1743,7 @@ export const HrmMonthlyFinancialRecapModal: React.FC<Props> = ({
                             <span className="text-foreground font-semibold">Rp {summary.byGroup.rumahTangga.totalNetSalary.toLocaleString('id-ID')}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span>⭐ Tetap ({summary.byGroup.karyawanTetap.employeeCount} × {summary.workdaysInMonth}hk @140rb):</span>
+                            <span>⭐ Tetap ({summary.byGroup.karyawanTetap.employeeCount} org × {Math.round(summary.byGroup.karyawanTetap.totalBaseSalary / 140000)}hk total @140rb):</span>
                             <span className="text-foreground font-semibold">Rp {summary.byGroup.karyawanTetap.totalNetSalary.toLocaleString('id-ID')}</span>
                           </div>
                           <div className="flex justify-between pt-0.5 border-t border-border/50 text-[10px]">

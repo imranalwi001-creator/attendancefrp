@@ -10,6 +10,7 @@ import {
   DEFAULT_ABSENCE_DEDUCTION_RATE,
   countWeekdaysInMonth,
 } from '@/lib/frpPayrollCalculations';
+import { getKaryawanTetapWorkdays, useKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -75,6 +76,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
   const [limitSearch, setLimitSearch] = useState<string>('');
   const [limitFilterTab, setLimitFilterTab] = useState<'all' | '30' | '56' | 'none' | 'over30'>('all');
   const [isSavingLimits, setIsSavingLimits] = useState<boolean>(false);
+  const tetapWorkdaysVersion = useKaryawanTetapWorkdays();
 
   React.useEffect(() => {
     if (open) {
@@ -788,11 +790,15 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
       const payrollSettings = hrmService.getPayrollSettings();
       const absenceRate = Number(payrollSettings?.absenceDeductionPerDay || DEFAULT_ABSENCE_DEDUCTION_RATE);
       const workdaysInMonth = countWeekdaysInMonth(selectedMonth);
+      // 3 Karyawan Tetap (Aslam, Takdir, Samsi): pakai hari kerja permanen dari hrm_karyawan_tetap_workdays bila ada
+      const empWorkdays = isSpecialPermanent
+        ? getKaryawanTetapWorkdays(emp.id, selectedMonth, workdaysInMonth)
+        : workdaysInMonth;
 
       const rawBase = Number(sp?.base_salary || sp?.baseSalary || (emp as any)?.base_salary || (emp as any)?.baseSalary || 0);
-      // 3 Karyawan Tetap (Aslam, Takdir, Samsi) WAJIB pakai tarif harian resmi: workdaysInMonth × Rp 140.000 (sinkron 100% dengan hrm_payroll_slips & frpPayrollCalculations.ts)
+      // 3 Karyawan Tetap (Aslam, Takdir, Samsi) WAJIB pakai tarif harian resmi: hari kerja × Rp 140.000 (sinkron 100% dengan hrm_payroll_slips & frpPayrollCalculations.ts)
       const calculatedBaseSalary = isSpecialPermanent
-        ? workdaysInMonth * KARYAWAN_TETAP_DAILY_RATE
+        ? empWorkdays * KARYAWAN_TETAP_DAILY_RATE
         : (rawBase > 0 ? Math.round(rawBase) : STANDARD_BASE_SALARY);
 
       // Prioritas 1: Slip Gaji resmi periode terpilih (hrm_payroll_slips) -> Lampiran II identik dengan Lampiran I
@@ -877,7 +883,7 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
         gajiBersih,
       };
     });
-  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeArrearsOvertimes, arrearsRecapMap, activeSchedules, activeSalaryProfiles, activeSlipsMap, getLiveSalaryProfile, selectedMonth, arrearsMonth, daysMeta, overtimeLimitsMap]);
+  }, [allOfficialEmployees, activeAttendances, activeLeaves, activeOvertimes, activeArrearsOvertimes, arrearsRecapMap, activeSchedules, activeSalaryProfiles, activeSlipsMap, getLiveSalaryProfile, selectedMonth, arrearsMonth, daysMeta, overtimeLimitsMap, tetapWorkdaysVersion]);
 
   // Rows filtered by selectedGroup with sequential numbering 1..N
   const timeSheetRows = useMemo(() => {

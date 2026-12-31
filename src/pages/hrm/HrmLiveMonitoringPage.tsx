@@ -14,6 +14,7 @@ import {
   getNextYearMonth,
   getPreviousYearMonth,
 } from '@/lib/frpPayrollCalculations';
+import { useKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 import {
   UserCheck,
   Clock,
@@ -1092,6 +1093,7 @@ export const HrmLiveMonitoringPage: React.FC = () => {
   // Perhitungan Realtime Finansial & Kuota Anggaran Lembur Sah (Shipment Rp 65 Jt, Wisma Rp 4 Jt, Total Rp 69 Jt)
   // + Sistem Bulan Mundur (N-1): Lembur periode N-1 dibayarkan di Payroll bulan N; lembur kerja bulan N dibayar di N+1
   // + Sinkronisasi Gaji Asli Database per Orang (Shipment & RT) & Rp 140.000/hari Tanpa Lembur/BPJS (Karyawan Tetap)
+  const tetapWorkdaysVersion = useKaryawanTetapWorkdays();
   const financialStats = React.useMemo(() => {
     const curMonth = selectedMonth || currentMonthStr; // 'YYYY-MM' (Bulan Payroll Berjalan N)
     const arrearsMonth = getPreviousYearMonth(curMonth); // 'YYYY-MM' (Bulan Kerja Lembur N-1)
@@ -1266,7 +1268,7 @@ export const HrmLiveMonitoringPage: React.FC = () => {
       isNearLimit: budgetPercent >= 85,
       isExceeded: totalOvertimeSpent >= TOTAL_BUDGET,
     };
-  }, [selectedMonth, currentMonthStr, users, overtimes, allAttendances, nextPayrollArrears]);
+  }, [selectedMonth, currentMonthStr, users, overtimes, allAttendances, nextPayrollArrears, tetapWorkdaysVersion]);
 
   const isDailyView = periodScope === 'today' || Boolean(selectedDayDate);
 
@@ -2262,7 +2264,7 @@ export const HrmLiveMonitoringPage: React.FC = () => {
                         </p>
                         <p className="text-[10px] text-muted-foreground mt-1 leading-snug">
                           {payrollScopeGroup === 'KARYAWAN TETAP'
-                            ? `${financialStats.workdaysInMonth} Hr × Rp 140rb • Non-Lembur • BPJS Rp 0`
+                            ? `${Math.round(activeBucket.totalBaseSalary / 140000)} hk total × Rp 140rb • Non-Lembur • BPJS Rp 0`
                             : `Pokok ${(activeBucket.totalBaseSalary / 1e6).toFixed(1)} Jt • OT ${financialStats.arrearsMonthShort}: +${(activeBucket.totalOvertimePay / 1e6).toFixed(1)} Jt • BPJS -${(activeBucket.totalBpjs / 1e6).toFixed(1)} Jt`}
                         </p>
                       </>

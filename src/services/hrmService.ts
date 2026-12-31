@@ -53,6 +53,7 @@ import {
   matchesAttendanceUser,
   normalizeNipCompact,
 } from '@/lib/frpPayrollCalculations';
+import { getKaryawanTetapWorkdays } from '@/lib/karyawanTetapWorkdays';
 import { notifyUserWithAudioAndVibe } from './soundVibrationService';
 import { geofenceService } from './geofenceService';
 import { hrmHolidayService } from './hrmHolidayService';
@@ -6008,7 +6009,10 @@ export const hrmService = {
     const empGroup = getEmployeeCategoryGroup(employee);
     const isKaryawanTetap = empGroup === 'KARYAWAN TETAP';
     const periodYm = `${period.year}-${String(period.month).padStart(2, '0')}`;
-    const workdaysInMonth = countWeekdaysInMonth(periodYm);
+    const defaultWorkdays = countWeekdaysInMonth(periodYm);
+    const workdaysInMonth = isKaryawanTetap
+      ? getKaryawanTetapWorkdays(userId, periodYm, defaultWorkdays)
+      : defaultWorkdays;
 
     // Kebijakan PT FRP: Upah Pokok Tunggal (Tanpa Tunjangan) & Karyawan Tetap Rp 140.000/hari kerja
     const baseSalary = isKaryawanTetap
