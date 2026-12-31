@@ -1895,8 +1895,9 @@ export const HrmPayrollPage: React.FC = () => {
           'BPJS Kes. Keluarga',
           'BPJS TK 3%',
           'Total Bruto',
-          'Pot. Alpa',
-          'Pot. Telat',
+          'Pot. Mangkir',
+          'Denda Telat',
+          'Pot. Panjar',
           'Pot. Lain',
           'Total Potongan',
           'THP',
@@ -1946,6 +1947,9 @@ export const HrmPayrollPage: React.FC = () => {
           Number(sl.lateDeduction || 0) > 0
             ? `Rp ${Number(sl.lateDeduction).toLocaleString('id-ID')}`
             : '-',
+          Number(sl.panjarDeduction || 0) > 0
+            ? `Rp ${Number(sl.panjarDeduction).toLocaleString('id-ID')}`
+            : '-',
           potLain > 0 ? `Rp ${potLain.toLocaleString('id-ID')}` : '-',
           Number(sl.totalDeductions || 0) > 0
             ? `Rp ${Number(sl.totalDeductions).toLocaleString('id-ID')}`
@@ -1960,6 +1964,7 @@ export const HrmPayrollPage: React.FC = () => {
       const totalGross = filteredSlips.reduce((s, sl) => s + Number(sl.grossIncome || 0), 0);
       const totalAlpa = filteredSlips.reduce((s, sl) => s + Number(sl.absenceDeduction || 0), 0);
       const totalLate = filteredSlips.reduce((s, sl) => s + Number(sl.lateDeduction || 0), 0);
+      const totalPanjar = filteredSlips.reduce((s, sl) => s + Number(sl.panjarDeduction || 0), 0);
       const totalPotLain = filteredSlips.reduce(
         (s, sl) =>
           s +
@@ -2013,6 +2018,7 @@ export const HrmPayrollPage: React.FC = () => {
         `Rp ${totalGross.toLocaleString('id-ID')}`,
         totalAlpa > 0 ? `Rp ${totalAlpa.toLocaleString('id-ID')}` : '-',
         totalLate > 0 ? `Rp ${totalLate.toLocaleString('id-ID')}` : '-',
+        totalPanjar > 0 ? `Rp ${totalPanjar.toLocaleString('id-ID')}` : '-',
         totalPotLain > 0 ? `Rp ${totalPotLain.toLocaleString('id-ID')}` : '-',
         totalPot > 0 ? `Rp ${totalPot.toLocaleString('id-ID')}` : '-',
         `Rp ${totalNet.toLocaleString('id-ID')}`,
@@ -2045,7 +2051,8 @@ export const HrmPayrollPage: React.FC = () => {
           17: { halign: 'right' },
           18: { halign: 'right' },
           19: { halign: 'right' },
-          20: { halign: 'right', fontStyle: 'bold' },
+          20: { halign: 'right' },
+          21: { halign: 'right', fontStyle: 'bold' },
         },
         didDrawPage: (data: any) => {
           const pageCount = doc.getNumberOfPages ? doc.getNumberOfPages() : 1;
