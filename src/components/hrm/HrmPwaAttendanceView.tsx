@@ -3457,10 +3457,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
         toast.error(`Pengajuan cuti otomatis ditolak: Kuota cuti tahunan Anda sudah HABIS (0 / ${annualQ} hari tersisa).`);
         return;
       }
-      if (reqDays > effRemaining) {
-        toast.error(`Pengajuan cuti otomatis ditolak: Durasi ${reqDays} hari melebihi sisa kuota cuti Anda (${effRemaining} hari tersisa).`);
-        return;
-      }
+      // Durasi efektif (exclude hari OFF & tanggal merah) divalidasi oleh backend
     }
     setIsSubmittingLeave(true);
     try {

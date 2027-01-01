@@ -145,8 +145,9 @@ export const HrmManualLeaveModal: React.FC<HrmManualLeaveModalProps> = ({
         adminName: currentAdmin?.fullName || 'Super Administrator',
       });
 
+      const savedDays = Number((res as any)?.leave?.total_days ?? (res as any)?.data?.total_days ?? totalDays);
       if (res.success) {
-        toast.success(`Pengajuan ${leaveType.replace('_', ' ').toUpperCase()} untuk ${selectedUser?.fullName} (${totalDays} Hari) berhasil disahkan & dicatat ke database!`);
+        toast.success(`Pengajuan ${leaveType.replace('_', ' ').toUpperCase()} untuk ${selectedUser?.fullName} (${savedDays} Hari) berhasil disahkan & dicatat ke database!`);
         if (onSuccess) onSuccess();
         onClose();
       } else {

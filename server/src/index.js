@@ -9222,6 +9222,16 @@ async function syncLeaveToAttendances(leave) {
 
     for (let dt = new Date(sDate); dt <= eDate; dt.setDate(dt.getDate() + 1)) {
       const curDateStr = dt.toISOString().split('T')[0];
+      // Lewati hari OFF roster dan tanggal merah: tidak ditandai cuti/izin
+      try {
+        const holChk = await pool.query(`SELECT 1 FROM hrm_national_holidays WHERE holiday_date = $1::date LIMIT 1`, [curDateStr]);
+        if (holChk.rows.length > 0) continue;
+        const schedChk = await pool.query(`SELECT is_off, shift_code FROM hrm_employee_schedules WHERE user_id = $1 AND schedule_date = $2::date LIMIT 1`, [leave.user_id, curDateStr]);
+        if (schedChk.rows.length > 0) {
+          const sc = schedChk.rows[0];
+          if (sc.is_off === true || String(sc.shift_code || '').toUpperCase() === 'OFF') continue;
+        }
+      } catch (_) {}
       const existingLeaveAtt = await pool.query(
         `SELECT id FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
         [leave.user_id, curDateStr]
@@ -9270,7 +9280,49 @@ async function syncLeaveToAttendances(leave) {
   }
 }
 
-// ─── HELPER: ASSIGN RELIEF SUBSTITUTE & AUTO-INHERIT GEOFENCE ────────────────
+// ─── HELPER: HITUNG HARI CUTI EFEKTIF (EXCLUDE HARI OFF & TANGGAL MERAH) ─────
+async function countLeaveWorkingDays(pool, userId, startDate, endDate) {
+  try {
+    const s = new Date(String(startDate).slice(0, 10));
+    const e = new Date(String(endDate).slice(0, 10));
+    if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 1;
+    // Pastikan roster berkesinambungan untuk bulan yang terlibat
+    const months = new Set();
+    for (let dt = new Date(s); dt <= e; dt.setDate(dt.getDate() + 1)) {
+      months.add(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
+    }
+    for (const m of months) {
+      try { await ensureMonthRosterContinuity(pool, m); } catch (_) {}
+    }
+    const holRes = await pool.query(
+      `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt FROM hrm_national_holidays WHERE holiday_date BETWEEN $1::date AND $2::date`,
+      [startDate, endDate]
+    ).catch(() => ({ rows: [] }));
+    const holidaySet = new Set((holRes.rows || []).map((r) => r.dt));
+    const schedRes = await pool.query(
+      `SELECT TO_CHAR(schedule_date, 'YYYY-MM-DD') AS dt, is_off, shift_code FROM hrm_employee_schedules WHERE user_id = $1 AND schedule_date BETWEEN $2::date AND $3::date`,
+      [userId, startDate, endDate]
+    ).catch(() => ({ rows: [] }));
+    const schedMap = new Map((schedRes.rows || []).map((r) => [r.dt, r]));
+    let count = 0;
+    for (let dt = new Date(s); dt <= e; dt.setDate(dt.getDate() + 1)) {
+      const iso = dt.toISOString().slice(0, 10);
+      if (holidaySet.has(iso)) continue;
+      const sched = schedMap.get(iso);
+      if (sched && (sched.is_off === true || String(sched.shift_code || '').toUpperCase() === 'OFF')) continue;
+      count++;
+    }
+    return Math.max(1, count);
+  } catch (err) {
+    console.warn('[countLeaveWorkingDays] fallback:', err.message);
+    const s = new Date(String(startDate).slice(0, 10));
+    const e = new Date(String(endDate).slice(0, 10));
+    if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 1;
+    return Math.max(1, Math.round((e - s) / 86400000) + 1);
+  }
+}
+
+
 async function assignReliefSubstituteHelper({
   leaveId,
   originalUserId,
@@ -10999,7 +11051,8 @@ app.post('/api/leaves', async (req, res) => {
     const sMsAll = Date.UTC(Number(String(startDate).slice(0, 4)), Number(String(startDate).slice(5, 7)) - 1, Number(String(startDate).slice(8, 10)));
     const eMsAll = Date.UTC(Number(String(endDate).slice(0, 4)), Number(String(endDate).slice(5, 7)) - 1, Number(String(endDate).slice(8, 10)));
     const inclusiveDaysAll = !isNaN(sMsAll) && !isNaN(eMsAll) && eMsAll >= sMsAll ? Math.round((eMsAll - sMsAll) / 86400000) + 1 : 1;
-    const normalizedRequestedDays = Math.max(requestedDays, inclusiveDaysAll);
+    const workingDaysAll = await countLeaveWorkingDays(pool, validUserId, startDate, endDate);
+    const normalizedRequestedDays = workingDaysAll;
     const type = leaveType || 'cuti_tahunan';
 
     const today = new Date();
@@ -11078,7 +11131,8 @@ app.post('/api/leaves', async (req, res) => {
       const sMs = Date.UTC(Number(String(startDate).slice(0, 4)), Number(String(startDate).slice(5, 7)) - 1, Number(String(startDate).slice(8, 10)));
       const eMs = Date.UTC(Number(String(endDate).slice(0, 4)), Number(String(endDate).slice(5, 7)) - 1, Number(String(endDate).slice(8, 10)));
       const inclusiveDays = !isNaN(sMs) && !isNaN(eMs) && eMs >= sMs ? Math.round((eMs - sMs) / 86400000) + 1 : 1;
-      const effectiveRequestedDays = Math.max(requestedDays, inclusiveDays);
+      const workingDays = await countLeaveWorkingDays(pool, validUserId, startDate, endDate);
+      const effectiveRequestedDays = workingDays;
 
       const usedDays = frpGrp !== 'OTHER'
         ? await recalculateUserLeaveUsedDays(pool, validUserId)
@@ -11165,7 +11219,7 @@ app.post('/api/leaves', async (req, res) => {
         leaveRequestId: leaveRow.id,
         leaveType: type,
         startDate,
-        totalDays: requestedDays,
+        totalDays: normalizedRequestedDays,
         status: targetStatus,
         operatorName: adminName || userProfile.full_name,
       });
@@ -11175,7 +11229,7 @@ app.post('/api/leaves', async (req, res) => {
           used_permission_days = COALESCE(used_permission_days, 0) + $1,
           updated_at = NOW()
         WHERE id = $2;
-      `, [requestedDays, validUserId]);
+      `, [normalizedRequestedDays, validUserId]);
     }
     const typeLabel = type.replace(/_/g, ' ').toUpperCase();
     const submitterRole = (userProfile.role_name || '').toLowerCase();
@@ -11281,7 +11335,7 @@ app.post('/api/leaves', async (req, res) => {
         : `${userProfile.full_name} (${userProfile.division_name || 'Operasional'}) mengajukan ${typeLabel} ${requestedDays} hari (${startDate} s/d ${endDate}). Segera tetapkan petugas pengganti di menu Approval.`,
       type: 'leave',
       link: '/admin/approval?tab=leaves',
-      metadata: { leaveId: leaveRow.id, userId: validUserId, type, totalDays: requestedDays, isUrgent: isUrgentSubmission },
+      metadata: { leaveId: leaveRow.id, userId: validUserId, type, totalDays: normalizedRequestedDays, isUrgent: isUrgentSubmission },
       divisionId: userProfile.division_id || null,
     });
 
