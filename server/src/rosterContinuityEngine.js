@@ -188,6 +188,41 @@ function detectEmployeePattern(sourceRows, sourceDaysCount, holidayDates = new S
     }
   }
 
+  // Case 1D: Rotasi 4-Hari 2-Shift (2 kerja + 2 OFF — Maccini Baji pasca-pensiun Muh. Adam: Irfan/Ikram/Rahmatan)
+  if (nonOffCodes.size === 2 && !nonOffCodes.has('DAY')) {
+    const [cA, cB] = Array.from(nonOffCodes);
+    const candidate4TwoShift = [
+      [cA, cB, 'OFF', 'OFF'],
+      [cB, cA, 'OFF', 'OFF'],
+    ];
+    let best4TS = candidate4TwoShift[0];
+    let best4TSOffset = 0;
+    let best4TSScore = -1;
+    for (const cyc of candidate4TwoShift) {
+      for (let offset = 0; offset < 4; offset++) {
+        let score = 0;
+        for (const [dayIdx, code] of cleanByDayIdx.entries()) {
+          if (cyc[(dayIdx + offset) % 4] === code) score += 1;
+        }
+        if (score > best4TSScore) {
+          best4TSScore = score;
+          best4TS = cyc;
+          best4TSOffset = offset;
+        }
+      }
+    }
+    if (cleanByDayIdx.size >= 4 && best4TSScore / cleanByDayIdx.size >= 0.75) {
+      return {
+        kind: 'ROTATION_4D_2SHIFT',
+        cycle: best4TS,
+        offset: best4TSOffset,
+        matchRatio: best4TSScore / cleanByDayIdx.size,
+        customMetaByCode,
+        predict: (absDayIdx) => best4TS[(absDayIdx + best4TSOffset) % 4],
+      };
+    }
+  }
+
   // Case 1C: Rotasi 6-Hari (2P-2S-2OFF / 2S-2P-2OFF — misal Packing Plant Zulkifli Nasir FR07077)
   if (nonOffCodes.size === 2 && !nonOffCodes.has('DAY')) {
     const [cA, cB] = Array.from(nonOffCodes);
