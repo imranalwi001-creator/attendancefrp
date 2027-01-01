@@ -2,7 +2,7 @@
 // PT. FAWWAZ RESKI PERWIRA (FRP) — LEAVE LEDGER & OVERTIME ARREARS (N-1) SYNC
 // Covers 3 Official Groups:
 //   1. RUMAH TANGGA (FR07001 - FR07033): Quota 12 Days (Mar 2026 - Feb 2027)
-//   2. SHIPMENT     (FR07034 - FR07080): Quota  9 Days (Apr 2026 - Dec 2026)
+//   2. SHIPMENT     (FR07034 - FR07080): Quota 12 Days + 2 Days Darurat (Jan 2027 - Dec 2027)
 //   3. KARYAWAN TETAP (Aslam, Samsi, Takdir): Quota 12 Days (Mar 2026 - Feb 2027)
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -147,64 +147,20 @@ const RUMAH_TANGGA_BASELINE = {
   FR07033: { '2026-03': 1, '2026-06': 2 },
 };
 
-// 2. REKAPAN CUTI ADENDDUM SHIPMENT PT FAWWAZ RESKI PERWIRA (Apr 2026 - Okt 2026: Total 225 terpakai, 198 sisa s/d Okt)
-const SHIPMENT_BASELINE = {
-  FR07034: { '2026-07': 1, '2026-10': 1 },
-  FR07035: { '2026-04': 5, '2026-07': 1, '2026-09': 1 },
-  FR07036: { '2026-04': 4, '2026-06': 1, '2026-07': 1, '2026-08': 1, '2026-10': 2 },
-  FR07037: { '2026-06': 1, '2026-08': 1, '2026-09': 2, '2026-10': 1 },
-  FR07038: { '2026-04': 2, '2026-10': 2 },
-  FR07039: { '2026-05': 3, '2026-06': 1, '2026-09': 2, '2026-10': 1 },
-  FR07040: { '2026-04': 2, '2026-06': 1, '2026-08': 2, '2026-09': 1 },
-  FR07041: { '2026-04': 1, '2026-06': 1, '2026-07': 1, '2026-08': 2, '2026-10': 1 },
-  FR07042: { '2026-04': 1, '2026-06': 1, '2026-08': 1 },
-  FR07043: { '2026-04': 2, '2026-09': 1, '2026-10': 1 },
-  FR07044: {},
-  FR07045: { '2026-09': 4 },
-  FR07046: { '2026-05': 1, '2026-06': 1 },
-  FR07047: { '2026-07': 5 },
-  FR07048: { '2026-04': 2, '2026-05': 2, '2026-07': 2 },
-  FR07049: { '2026-05': 3, '2026-07': 1, '2026-08': 2, '2026-10': 1 },
-  FR07050: { '2026-06': 1, '2026-07': 1, '2026-08': 3, '2026-09': 2, '2026-10': 1 },
-  FR07051: { '2026-04': 1, '2026-05': 1, '2026-06': 2, '2026-07': 1, '2026-08': 1, '2026-09': 3 },
-  FR07052: { '2026-05': 1, '2026-06': 3, '2026-07': 2 },
-  FR07053: { '2026-04': 1, '2026-05': 2, '2026-06': 1, '2026-07': 2, '2026-08': 3 },
-  FR07054: { '2026-07': 2, '2026-09': 2, '2026-10': 2 },
-  FR07055: { '2026-04': 3, '2026-10': 2 },
-  FR07056: { '2026-06': 5, '2026-07': 1 },
-  FR07057: { '2026-04': 1, '2026-05': 3, '2026-08': 1 },
-  FR07058: { '2026-05': 1, '2026-07': 2, '2026-08': 3, '2026-10': 3 },
-  FR07059: { '2026-04': 2, '2026-05': 4, '2026-07': 1, '2026-08': 2 },
-  FR07060: { '2026-05': 3, '2026-06': 1, '2026-09': 2, '2026-10': 2 },
-  FR07061: { '2026-05': 1, '2026-07': 1, '2026-08': 1, '2026-10': 1 },
-  FR07062: { '2026-04': 3, '2026-05': 1, '2026-07': 2, '2026-08': 1, '2026-09': 2 },
-  FR07063: { '2026-07': 1, '2026-09': 3 },
-  FR07064: { '2026-04': 1, '2026-07': 1, '2026-08': 1, '2026-09': 1, '2026-10': 1 },
-  FR07065: { '2026-04': 2, '2026-07': 2, '2026-08': 1, '2026-10': 4 },
-  FR07066: { '2026-04': 2, '2026-07': 1, '2026-09': 1 },
-  FR07067: {},
-  FR07068: { '2026-07': 1 },
-  FR07069: { '2026-04': 2, '2026-06': 3, '2026-09': 1 },
-  FR07070: { '2026-09': 1, '2026-10': 4 },
-  FR07071: { '2026-04': 2, '2026-08': 1, '2026-09': 1, '2026-10': 2 },
-  FR07072: { '2026-04': 1, '2026-05': 1, '2026-07': 4 },
-  FR07073: { '2026-07': 3 },
-  FR07074: { '2026-08': 3 },
-  FR07075: {},
-  FR07076: { '2026-09': 3 },
-  FR07077: {},
-  FR07078: {},
-  FR07079: {},
-  FR07080: {},
-};
-
 function isAnnualLeaveType(leaveType) {
   const t = String(leaveType || '').trim().toLowerCase();
   return t === 'cuti_tahunan' || t === 'annual_leave' || t === 'cuti';
 }
 
 const RT_MONTHS = ['2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01', '2027-02'];
-const SHP_MONTHS = ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
+const SHP_MONTHS = ['2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08', '2027-09', '2027-10', '2027-11', '2027-12'];
+const SHP_PERIOD_START = '2027-01-01';
+const RT_PERIOD_START = '2026-10-01';
+
+// Awal periode cuti aktif: SHIPMENT mulai kontrak baru 1 Jan 2027, lainnya baseline 1 Okt 2026.
+function getLeavePeriodStart(group) {
+  return group === 'SHIPMENT' ? SHP_PERIOD_START : RT_PERIOD_START;
+}
 const MONTH_SHORT_ID = {
   '01': 'JAN', '02': 'FEB', '03': 'MAR', '04': 'APR',
   '05': 'MEI', '06': 'JUN', '07': 'JUL', '08': 'AGU',
@@ -228,6 +184,12 @@ function extractMonthKey(val) {
 
 async function recalculateUserLeaveUsedDays(pool, userId) {
   if (!userId) return 0;
+  const profRes = await pool.query(
+    'SELECT id, nip, email, full_name, operational_group FROM hrm_profiles WHERE id = $1 LIMIT 1',
+    [userId]
+  );
+  const group = classifyFrpGroup(profRes.rows[0] || null);
+  const periodStart = getLeavePeriodStart(group);
   // 1. Historical baseline + manual adjustment from ledger
   const ledgerRes = await pool.query(`
     SELECT COALESCE(SUM(days_delta), 0) AS ledger_days
@@ -244,8 +206,8 @@ async function recalculateUserLeaveUsedDays(pool, userId) {
     WHERE user_id = $1
       AND LOWER(leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti')
       AND status IN ('pending', 'approved')
-      AND start_date >= '2026-10-01'
-  `, [userId]);
+      AND start_date >= $2::date
+  `, [userId, periodStart]);
   const reqDays = parseInt(reqRes.rows[0]?.req_days || 0, 10);
 
   const totalUsed = Math.max(0, ledgerDays + reqDays);
@@ -258,7 +220,7 @@ async function recalculateUserLeaveUsedDays(pool, userId) {
 
 async function seedOfficialLeaveBaselines(pool) {
   const profRes = await pool.query(
-    'SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days FROM hrm_profiles WHERE is_active = true'
+    'SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days, emergency_discretionary_quota FROM hrm_profiles WHERE is_active = true'
   );
   let syncedCount = 0;
 
@@ -267,15 +229,14 @@ async function seedOfficialLeaveBaselines(pool) {
     if (group === 'OTHER') continue;
 
     const normNip = normalizeNip(p.nip);
-    const targetQuota = group === 'SHIPMENT' ? 9 : 12;
+    const targetQuota = 12;
     if (Number(p.annual_leave_quota) !== targetQuota) {
       await pool.query('UPDATE hrm_profiles SET annual_leave_quota = $1 WHERE id = $2', [targetQuota, p.id]);
     }
-
-    if (group === 'RUMAH TANGGA' || group === 'SHIPMENT') {
-      const monthMap = group === 'RUMAH TANGGA'
-        ? (RUMAH_TANGGA_BASELINE[normNip] || {})
-        : (SHIPMENT_BASELINE[normNip] || {});
+    // SHIPMENT: periode 2026 sudah ditutup dan direset per 1 Jan 2027 (12 hari + 2 hari darurat).
+    // Baseline historis 2026 tidak dimasukkan kembali ke ledger periode baru.
+    if (group === 'RUMAH TANGGA') {
+      const monthMap = RUMAH_TANGGA_BASELINE[normNip] || {};
 
       for (const [mKey, days] of Object.entries(monthMap)) {
         if (!days || days <= 0) continue;
@@ -286,6 +247,8 @@ async function seedOfficialLeaveBaselines(pool) {
           DO UPDATE SET days_delta = EXCLUDED.days_delta, notes = EXCLUDED.notes;
         `, [p.id, mKey, days, `Rekap Resmi ${group} (${mKey})`]);
       }
+      syncedCount++;
+    } else if (group === 'SHIPMENT') {
       syncedCount++;
     } else if (group === 'KARYAWAN TETAP') {
       // Pertahankan riwayat existing jika belum ada entry baseline di ledger
@@ -525,13 +488,18 @@ async function buildExecutiveLeaveRecap(pool) {
       .sort((a, b) => extractFrpSequence(a.nip) - extractFrpSequence(b.nip) || String(a.full_name).localeCompare(String(b.full_name)));
 
     return members.map((p, idx) => {
+      const periodStart = getLeavePeriodStart(groupName);
+      const userReqs = (reqByUser[p.id] || []).filter((r) => {
+        const sd = r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date || '').slice(0, 10);
+        return sd >= periodStart;
+      });
       const m = computeUserMonthlyLeaveMetrics(
         monthKeys,
         baselineMap[p.id],
         manualMonthMap[p.id],
-        reqByUser[p.id]
+        userReqs
       );
-      const quota = Number(p.annual_leave_quota || (groupName === 'SHIPMENT' ? 9 : 12));
+      const quota = Number(p.annual_leave_quota || 12);
       const remaining = Math.max(0, quota - m.totalUsed);
 
       const otNov = (groupName === 'KARYAWAN TETAP')
@@ -597,9 +565,9 @@ async function buildExecutiveLeaveRecap(pool) {
       summary: summarize(rumahTangga, RT_MONTHS),
     },
     shipment: {
-      title: 'REKAPAN CUTI ADENDDUM SHIPMENT PT FAWWAZ RESKI PERWIRA (APR - DES 2026)',
-      periodLabel: 'April – Desember 2026',
-      defaultQuota: 9,
+      title: 'REKAPAN CUTI SHIPMENT PT FAWWAZ RESKI PERWIRA (JAN - DES 2027)',
+      periodLabel: 'Januari – Desember 2027 • Kuota 12 Hari (+2 Hari Darurat)',
+      defaultQuota: 12,
       monthKeys: SHP_MONTHS,
       rows: shipment,
       summary: summarize(shipment, SHP_MONTHS),
@@ -621,6 +589,7 @@ async function getUserLeaveMonthlyBreakdown(pool, profile) {
   }
   const frpGroup = classifyFrpGroup(profile);
   const monthKeys = frpGroup === 'SHIPMENT' ? SHP_MONTHS : RT_MONTHS;
+  const periodStart = getLeavePeriodStart(frpGroup);
 
   const [ledgerRes, reqRes] = await Promise.all([
     pool.query(`
@@ -636,8 +605,8 @@ async function getUserLeaveMonthlyBreakdown(pool, profile) {
       WHERE user_id = $1
         AND LOWER(leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti')
         AND status IN ('pending', 'approved')
-        AND start_date >= '2026-10-01'
-    `, [profile.id]),
+        AND start_date >= $2::date
+    `, [profile.id, periodStart]),
   ]);
 
   const userBaseline = {};
@@ -699,7 +668,7 @@ async function reviseUserMonthlyLeaves(pool, { userId, monthlyValues, reason, op
     await client.query('BEGIN');
 
     const uRes = await client.query(`
-      SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days
+      SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days, operational_group
       FROM hrm_profiles
       WHERE id::text = $1
          OR LOWER(TRIM(nip)) = LOWER(TRIM($1))
@@ -712,6 +681,7 @@ async function reviseUserMonthlyLeaves(pool, { userId, monthlyValues, reason, op
       throw new Error('Karyawan tidak ditemukan');
     }
     profile = uRes.rows[0];
+    const periodStart = getLeavePeriodStart(classifyFrpGroup(profile));
     const cleanReason = String(reason || '').trim() || 'Revisi data cuti bulanan oleh Superadmin';
     const actor = String(operatorName || '').trim() || 'Super Administrator';
 
@@ -733,9 +703,9 @@ async function reviseUserMonthlyLeaves(pool, { userId, monthlyValues, reason, op
           WHERE user_id = $1
             AND LOWER(leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti')
             AND status IN ('pending', 'approved')
-            AND start_date >= '2026-10-01'
+            AND start_date >= $3::date
             AND TO_CHAR(start_date, 'YYYY-MM') = $2
-        `, [profile.id, mk]),
+        `, [profile.id, mk, periodStart]),
       ]);
 
       const baselineDays = Number(ledRes.rows[0]?.baseline_days || 0);
@@ -773,7 +743,7 @@ async function reviseUserMonthlyLeaves(pool, { userId, monthlyValues, reason, op
   }
 
   const frpGroup = classifyFrpGroup(profile);
-  const quota = Number(profile.annual_leave_quota ?? (frpGroup === 'SHIPMENT' ? 9 : 12));
+  const quota = Number(profile.annual_leave_quota ?? 12);
   const remaining = Math.max(0, quota - updatedUsedDays);
 
   if (changes.length > 0) {

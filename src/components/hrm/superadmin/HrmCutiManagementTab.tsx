@@ -419,7 +419,7 @@ export const HrmCutiManagementTab: React.FC = () => {
               {
                 key: 'shipment' as const,
                 title: '🚢 Shipment (FR07034–080)',
-                quotaLabel: 'Kuota Baku 9 Hari/Org • Apr–Des 2026',
+                quotaLabel: 'Kuota Baku 12 Hari/Org (+2 Hari Darurat) • Jan–Des 2027',
                 section: execRecap?.shipment,
                 fallbackCount: 47,
                 badgeCls: 'bg-blue-600 text-white',

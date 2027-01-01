@@ -8081,12 +8081,12 @@ app.get('/api/leaves/balance', async (req, res) => {
       WHERE user_id = $1
         AND LOWER(leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti')
         AND status = 'pending'
-        AND start_date >= '2026-10-01'
-    `, [p.id]);
+        AND start_date >= $2::date
+    `, [p.id, leavePeriodStart]);
     const pendingLeaveDays = parseInt(pendingRes.rows[0]?.pending_days || 0, 10);
 
     const frpGroupLabel = frpGroup === 'SHIPMENT'
-      ? 'Shipment Operasional (Kuota 9 Hari)'
+      ? 'Shipment Operasional (Kuota 12 Hari)'
       : frpGroup === 'RUMAH TANGGA'
       ? 'Rumah Tangga & Wisma (Kuota 12 Hari)'
       : frpGroup === 'KARYAWAN TETAP'
@@ -10797,7 +10797,7 @@ app.post('/api/leaves', async (req, res) => {
     // Aturan Baku PT. FRP: Jika kuota cuti tahunan HABIS atau tidak mencukupi, pengajuan OTOMATIS DITOLAK oleh sistem
     if (['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(type).toLowerCase()) && !isAdminDirect) {
       const frpGrp = classifyFrpGroup(userProfile);
-      const officialDefaultQuota = frpGrp === 'SHIPMENT' ? 9 : 12;
+      const officialDefaultQuota = 12;
       const annualQuota = Number(userProfile.annual_leave_quota) > 0 ? Number(userProfile.annual_leave_quota) : officialDefaultQuota;
 
       const sMs = Date.UTC(Number(String(startDate).slice(0, 4)), Number(String(startDate).slice(5, 7)) - 1, Number(String(startDate).slice(8, 10)));
@@ -11292,7 +11292,7 @@ app.put('/api/leaves/:id/status', async (req, res) => {
         const prof = profRes.rows[0];
         if (prof) {
           const frpGrp = classifyFrpGroup(prof);
-          const defaultQ = frpGrp === 'SHIPMENT' ? 9 : 12;
+          const defaultQ = 12;
           const annualQuota = Number(prof.annual_leave_quota) > 0 ? Number(prof.annual_leave_quota) : defaultQ;
           const usedDays = frpGrp !== 'OTHER'
             ? await recalculateUserLeaveUsedDays(pool, leave.user_id)
@@ -19250,43 +19250,58 @@ async function runYearEndAutoClose() {
     );
     if (periodRes.rows.length === 0) return 0;
     const period = periodRes.rows[0];
-    if (period.status === 'paid') return 0;
 
-    const slipCountRes = await pool.query(
-      'SELECT COUNT(*)::int AS c FROM hrm_payroll_slips WHERE period_id = $1',
-      [period.id]
+    const markerRes = await pool.query(
+      "SELECT value FROM hrm_system_settings WHERE key = 'year_end_reset_2027_done' LIMIT 1"
     );
-    if ((slipCountRes.rows[0]?.c || 0) === 0) return 0;
+    const resetDone = markerRes.rows[0]?.value === 'true';
+    if (period.status === 'paid' && resetDone) return 0;
 
-    // Reset data awal tahun: kuota cuti, izin, sakit, lembur.
-    // Berlaku hanya untuk kelompok SHIPMENT dan KARYAWAN TETAP.
-    // Kelompok RUMAH TANGGA tetap melanjutkan kuota cuti yang tersisa sampai masa kontrak habis.
-    const profRes = await pool.query(
-      'SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days, operational_group FROM hrm_profiles WHERE is_active = true'
-    );
-    for (const p of profRes.rows) {
-      const group = classifyFrpGroup(p);
-      if (group === 'OTHER') continue;
-      // Hanya SHIPMENT dan KARYAWAN TETAP yang direset.
-      // RUMAH TANGGA tetap melanjutkan kuota cuti yang tersisa sampai masa kontrak habis (tidak direset).
-      if (group === 'RUMAH TANGGA') continue;
+    if (period.status !== 'paid') {
+      const slipCountRes = await pool.query(
+        'SELECT COUNT(*)::int AS c FROM hrm_payroll_slips WHERE period_id = $1',
+        [period.id]
+      );
+      if ((slipCountRes.rows[0]?.c || 0) === 0) return 0;
 
-      // SHIPMENT & KARYAWAN TETAP: reset kuota cuti ke 12+2 = 14, penggunaan 0.
-      await pool.query(
-        'UPDATE hrm_profiles SET annual_leave_quota = 14, used_leave_days = 0, updated_at = NOW() WHERE id = $1',
-        [p.id]
-      );
-      // Bersihkan ledger cuti lama dan permohonan cuti/izin/sakit tahun lama agar saldo baru bersih.
-      await pool.query('DELETE FROM hrm_leave_ledger WHERE user_id = $1', [p.id]);
-      await pool.query(
-        "DELETE FROM hrm_leave_requests WHERE user_id = $1 AND start_date < DATE '2027-01-01'",
-        [p.id]
-      );
+      await pool.query("UPDATE hrm_payroll_periods SET status = 'paid', updated_at = NOW() WHERE id = $1", [period.id]);
+      await pool.query("UPDATE hrm_payroll_slips SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE period_id = $1", [period.id]);
+      await pool.query("UPDATE hrm_overtime_records SET payment_status = 'paid', updated_at = NOW() WHERE payroll_period_id = $1", [period.id]);
     }
 
-    await pool.query("UPDATE hrm_payroll_periods SET status = 'paid', updated_at = NOW() WHERE id = $1", [period.id]);
-    await pool.query("UPDATE hrm_payroll_slips SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE period_id = $1", [period.id]);
-    await pool.query("UPDATE hrm_overtime_records SET payment_status = 'paid', updated_at = NOW() WHERE payroll_period_id = $1", [period.id]);
+    // Reset data awal tahun (sekali saja, idempoten via marker): kuota cuti, izin, sakit, lembur.
+    // Berlaku hanya untuk kelompok SHIPMENT dan KARYAWAN TETAP.
+    // Kelompok RUMAH TANGGA tetap melanjutkan kuota cuti yang tersisa sampai masa kontrak habis.
+    if (!resetDone) {
+      const profRes = await pool.query(
+        'SELECT id, nip, email, full_name, annual_leave_quota, used_leave_days, operational_group FROM hrm_profiles WHERE is_active = true'
+      );
+      for (const p of profRes.rows) {
+        const group = classifyFrpGroup(p);
+        if (group === 'OTHER') continue;
+        if (group === 'RUMAH TANGGA') continue;
+
+        // SHIPMENT & KARYAWAN TETAP: kuota cuti 12 hari + 2 hari cuti darurat (khusus admin), pemakaian 0.
+        await pool.query(
+          'UPDATE hrm_profiles SET annual_leave_quota = 12, emergency_discretionary_quota = 2, used_leave_days = 0, updated_at = NOW() WHERE id = $1',
+          [p.id]
+        );
+        // Bersihkan ledger cuti lama dan permohonan cuti/izin/sakit tahun lama agar saldo baru bersih.
+        await pool.query('DELETE FROM hrm_leave_ledger WHERE user_id = $1', [p.id]);
+        await pool.query(
+          "DELETE FROM hrm_leave_requests WHERE user_id = $1 AND start_date < DATE '2027-01-01'",
+          [p.id]
+        );
+        // Hitung ulang pemakaian dari pengajuan tahun 2027 yang sudah ada (jika ada).
+        await recalculateUserLeaveUsedDays(pool, p.id);
+      }
+      await pool.query(`
+        INSERT INTO hrm_system_settings (key, value, updated_at)
+        VALUES ('year_end_reset_2027_done', 'true', NOW())
+        ON CONFLICT (key) DO UPDATE SET value = 'true', updated_at = NOW()
+      `);
+      console.log('[Year-End Auto-Close] Reset kuota cuti SHIPMENT & KARYAWAN TETAP selesai: 12 hari + 2 hari darurat, pemakaian 0.');
+    }
 
     console.log(`[Year-End Auto-Close] Periode ${period.period_label} otomatis ditandai PAID setelah Shift III 31 Des 2026 berakhir. Reset kuota cuti & ledger untuk SHIPMENT + KARYAWAN TETAP; RUMAH TANGGA melanjutkan sisa kuota.`);
     return 1;

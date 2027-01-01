@@ -433,7 +433,7 @@ export const HrmLeaveExecutiveRecapTab: React.FC<Props> = ({ initialGroup, onSyn
               {
                 key: 'shipment' as const,
                 label: '🚢 Shipment (FR07034–080)',
-                sub: recap?.shipment.periodLabel || 'Apr – Des 2026 • Kuota 9 Hari',
+                sub: recap?.shipment.periodLabel || 'Jan – Des 2027 • Kuota 12 Hari',
                 count: recap?.shipment.summary.totalEmployees ?? 47,
                 used: recap?.shipment.summary.totalUsed ?? 0,
                 rem: recap?.shipment.summary.totalRemaining ?? 0,
