@@ -108,14 +108,14 @@ app.get('/api/health', (req, res) => {
 app.get('/api/app-version', (req, res) => {
   res.json({
     success: true,
-    latestVersion: '1.0.5',
-    versionCode: 6,
+    latestVersion: '1.0.6',
+    versionCode: 7,
     minVersion: '1.0.0',
     downloadUrl: 'https://fawwazreskiperwira.com/downloads/hrm-attendance.apk',
     forceUpdate: false,
     title: 'Sistem Presensi HRM FRP',
-    releaseNotes: 'Sistem presensi biometrik & pelacakan multi-titik pos lapangan stabil.',
-    releasedAt: '2026-10-04'
+    releaseNotes: 'Perbaikan: clock-in palsu dihilangkan, data clock-in tidak lagi terhapus saat cuti disetujui.',
+    releasedAt: '2027-01-01'
   });
 });
 
@@ -9262,27 +9262,42 @@ async function syncLeaveToAttendances(leave) {
         [leave.user_id, curDateStr]
       );
       if (existingLeaveAtt.rows.length > 0) {
-        await pool.query(`
-          UPDATE hrm_attendances SET
-            status = $1,
-            clock_in = NULL,
-            clock_out = NULL,
-            photo_in = NULL,
-            photo_out = NULL,
-            lat_in = NULL,
-            long_in = NULL,
-            lat_out = NULL,
-            long_out = NULL,
-            work_duration_minutes = 0,
-            late_minutes = 0,
-            auto_closed_type = NULL,
-            notes = $2,
-            is_verified = true,
-            is_locked = false,
-            is_perimeter_breached = false,
-            updated_at = NOW()
-          WHERE id = $3;
-        `, [attStatus, noteText, existingLeaveAtt.rows[0].id]);
+        const existingAttId = existingLeaveAtt.rows[0].id;
+        // GUARD: Jika presensi sudah memiliki clock_in riil (karyawan sudah ceklok),
+        // JANGAN hapus data presensi. Catat konflik cuti vs presensi agar admin bisa meninjau.
+        const existingCiRes = await pool.query(`SELECT clock_in FROM hrm_attendances WHERE id = $1`, [existingAttId]);
+        const hasClockIn = existingCiRes.rows.length > 0 && existingCiRes.rows[0].clock_in != null;
+        if (hasClockIn) {
+          await pool.query(`
+            UPDATE hrm_attendances SET
+              notes = COALESCE(notes, '') || ' [KONFLIK: cuti/izin disetujui tetapi presensi clock_in sudah ada - ditinjau admin]',
+              updated_at = NOW()
+            WHERE id = $1;
+          `, [existingAttId]);
+          console.warn(`[syncLeaveToAttendances] SKIP wipe: presensi ${existingAttId} user ${leave.user_id} tanggal ${curDateStr} sudah memiliki clock_in, data presensi dipertahankan.`);
+        } else {
+          await pool.query(`
+            UPDATE hrm_attendances SET
+              status = $1,
+              clock_in = NULL,
+              clock_out = NULL,
+              photo_in = NULL,
+              photo_out = NULL,
+              lat_in = NULL,
+              long_in = NULL,
+              lat_out = NULL,
+              long_out = NULL,
+              work_duration_minutes = 0,
+              late_minutes = 0,
+              auto_closed_type = NULL,
+              notes = $2,
+              is_verified = true,
+              is_locked = false,
+              is_perimeter_breached = false,
+              updated_at = NOW()
+            WHERE id = $3;
+          `, [attStatus, noteText, existingAttId]);
+        }
       } else {
         await pool.query(`
           INSERT INTO hrm_attendances (
@@ -17773,28 +17788,47 @@ app.put('/api/attendances/:id/manual-correct', async (req, res) => {
               ? 'Mangkir / Alpa'
               : 'Jadwal Libur / OFF')));
 
-      const nonWorkingQuery = `
-        UPDATE hrm_attendances
-        SET status = $1,
-            clock_in = NULL,
-            clock_out = NULL,
-            photo_in = NULL,
-            photo_out = NULL,
-            lat_in = NULL,
-            long_in = NULL,
-            lat_out = NULL,
-            long_out = NULL,
-            work_duration_minutes = 0,
-            late_minutes = 0,
-            auto_closed_type = NULL,
-            notes = COALESCE($2, notes, $3),
-            is_verified = true,
-            is_locked = false,
-            is_perimeter_breached = false,
-            updated_at = NOW()
-        WHERE id = $4
-        RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
-      `;
+      // GUARD: jika presensi sudah memiliki clock_in riil, jangan hapus data clock-in.
+      const existingCiRes = await pool.query(`SELECT clock_in FROM hrm_attendances WHERE id = $1`, [id]);
+      const hasClockIn = existingCiRes.rows.length > 0 && existingCiRes.rows[0].clock_in != null;
+
+      let nonWorkingQuery;
+      if (hasClockIn) {
+        nonWorkingQuery = `
+          UPDATE hrm_attendances
+          SET status = $1,
+              notes = COALESCE($2, notes, $3) || ' [clock_in dipertahankan - konflik status vs presensi]',
+              is_verified = true,
+              is_locked = false,
+              is_perimeter_breached = false,
+              updated_at = NOW()
+          WHERE id = $4
+          RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
+        `;
+      } else {
+        nonWorkingQuery = `
+          UPDATE hrm_attendances
+          SET status = $1,
+              clock_in = NULL,
+              clock_out = NULL,
+              photo_in = NULL,
+              photo_out = NULL,
+              lat_in = NULL,
+              long_in = NULL,
+              lat_out = NULL,
+              long_out = NULL,
+              work_duration_minutes = 0,
+              late_minutes = 0,
+              auto_closed_type = NULL,
+              notes = COALESCE($2, notes, $3),
+              is_verified = true,
+              is_locked = false,
+              is_perimeter_breached = false,
+              updated_at = NOW()
+          WHERE id = $4
+          RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
+        `;
+      }
       const nonWorkingResult = await pool.query(nonWorkingQuery, [canonicalStatus, notes || null, defaultNote, id]);
       if (nonWorkingResult.rows.length === 0) {
         return res.status(404).json({ success: false, error: 'Data presensi tidak ditemukan' });
@@ -17915,12 +17949,30 @@ app.post('/api/attendances/manual-entry', async (req, res) => {
     }
 
     const existingManualAtt = await pool.query(
-      `SELECT id FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
+      `SELECT id, clock_in FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
       [userId, attendanceDate]
     );
     const manualNotes = notes || (isNonWorking ? `Disahkan: ${canonicalStatus.toUpperCase()}` : 'Presensi manual divalidasi oleh Superadmin');
-    const result = existingManualAtt.rows.length > 0
-      ? await pool.query(`
+    // GUARD: jika existing memiliki clock_in riil dan status baru non-working, pertahankan clock_in.
+    const existingHasClockIn = existingManualAtt.rows.length > 0 && existingManualAtt.rows[0].clock_in != null;
+    const preserveClockIn = isNonWorking && existingHasClockIn;
+
+    let result;
+    if (existingManualAtt.rows.length > 0) {
+      if (preserveClockIn) {
+        result = await pool.query(`
+          UPDATE hrm_attendances
+          SET status = $1,
+              notes = $4 || ' [clock_in dipertahankan - konflik status vs presensi]',
+              is_verified = true,
+              is_locked = false,
+              is_perimeter_breached = false,
+              updated_at = NOW()
+          WHERE id = $6
+          RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
+        `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes, existingManualAtt.rows[0].id]);
+      } else {
+        result = await pool.query(`
           UPDATE hrm_attendances
           SET status = $1,
               clock_in = $2,
@@ -17933,12 +17985,15 @@ app.post('/api/attendances/manual-entry', async (req, res) => {
               updated_at = NOW()
           WHERE id = $6
           RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
-        `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes, existingManualAtt.rows[0].id])
-      : await pool.query(`
+        `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes, existingManualAtt.rows[0].id]);
+      }
+    } else {
+      result = await pool.query(`
           INSERT INTO hrm_attendances (user_id, attendance_date, status, clock_in, clock_out, notes, late_minutes, is_verified, is_locked, is_perimeter_breached, created_at, updated_at)
           VALUES ($1, $2, $3, $4, $5, $6, $7, true, false, false, NOW(), NOW())
           RETURNING *, to_char(attendance_date, 'YYYY-MM') AS _ym;
         `, [userId, attendanceDate, canonicalStatus, finalClockIn, finalClockOut, manualNotes, finalLateMinutes]);
+    }
 
     // Otomatis sinkronisasi used_leave_days pada hrm_profiles secara realtime dari ledger & pengajuan
     if (userId) {
@@ -18048,24 +18103,30 @@ app.post('/api/spl-matrix/import', async (req, res) => {
         const manualNotes = item.notes || `Impor Excel Rekap SPL (${month}) oleh ${importedByName}`;
 
         const existingAtt = await client.query(
-          `SELECT id FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
+          `SELECT id, clock_in, clock_out FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date ORDER BY created_at DESC LIMIT 1`,
           [uid, attDate]
         );
 
         if (existingAtt.rows.length > 0) {
-          await client.query(`
-            UPDATE hrm_attendances
-            SET status = $1,
-                clock_in = $2,
-                clock_out = $3,
-                notes = $4,
-                late_minutes = 0,
-                is_verified = true,
-                is_locked = false,
-                is_perimeter_breached = false,
-                updated_at = NOW()
-            WHERE id = $5
-          `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, existingAtt.rows[0].id]);
+          const hasRealClockIn = existingAtt.rows[0].clock_in != null;
+          if (hasRealClockIn) {
+            // GUARD: jangan timpa data clock-in riil dengan nilai impor. Lewati baris ini.
+            continue;
+          } else {
+            await client.query(`
+              UPDATE hrm_attendances
+              SET status = $1,
+                  clock_in = $2,
+                  clock_out = $3,
+                  notes = $4,
+                  late_minutes = 0,
+                  is_verified = true,
+                  is_locked = false,
+                  is_perimeter_breached = false,
+                  updated_at = NOW()
+              WHERE id = $5
+            `, [canonicalStatus, finalClockIn, finalClockOut, manualNotes, existingAtt.rows[0].id]);
+          }
           summary.updatedAttendances++;
         } else {
           await client.query(`

@@ -430,7 +430,7 @@ class AttendanceController extends ChangeNotifier {
 
       if (attendanceState == AttendanceState.notCheckedIn) {
         // Submit Clock-In to Backend with Hardware Device Binding
-        await ApiService.submitClockIn(
+        final clockInResult = await ApiService.submitClockIn(
           userId: profile.id,
           date: dateStr,
           time: timeStr,
@@ -448,12 +448,16 @@ class AttendanceController extends ChangeNotifier {
           deviceId: deviceId,
           deviceModel: deviceModel,
         );
+        // Pastikan server benar-benar mengembalikan sukses + data/id
+        if (clockInResult == null || clockInResult['success'] != true) {
+          throw Exception(clockInResult != null && clockInResult['error'] != null ? clockInResult['error'].toString() : 'Server tidak mengonfirmasi presensi masuk.');
+        }
 
         todayCheckInTime = timeStr;
         attendanceState = AttendanceState.checkedIn;
       } else if (attendanceState == AttendanceState.checkedIn) {
         // Submit Clock-Out to Backend
-        await ApiService.submitClockOut(
+        final clockOutResult = await ApiService.submitClockOut(
           userId: profile.id,
           date: dateStr,
           time: timeStr,
@@ -469,6 +473,9 @@ class AttendanceController extends ChangeNotifier {
           isMockLocation: false,
           securityFlags: faceResult.securityAuditLogs,
         );
+        if (clockOutResult == null || clockOutResult['success'] != true) {
+          throw Exception(clockOutResult != null && clockOutResult['error'] != null ? clockOutResult['error'].toString() : 'Server tidak mengonfirmasi presensi pulang.');
+        }
 
         todayCheckOutTime = timeStr;
         attendanceState = AttendanceState.checkedOut;

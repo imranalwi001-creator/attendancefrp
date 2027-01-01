@@ -117,15 +117,19 @@ class ApiService {
         body: jsonEncode(payload),
       ).timeout(const Duration(seconds: 12));
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        return body;
+      final decoded = jsonDecode(response.body);
+      final body = (decoded is Map) ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      if (response.statusCode != 200) {
+        throw Exception(body['error'] != null ? body['error'].toString() : 'Server menolak presensi masuk (HTTP ${response.statusCode}).');
       }
+      if (body['success'] != true) {
+        throw Exception(body['error'] != null ? body['error'].toString() : 'Server tidak mengembalikan sukses presensi masuk.');
+      }
+      return body;
     } catch (e) {
       print("[ApiService] Clock-in submit error: $e");
       rethrow;
     }
-    return null;
   }
 
   /// Submit Clock-Out to PostgreSQL database
@@ -169,15 +173,19 @@ class ApiService {
         body: jsonEncode(payload),
       ).timeout(const Duration(seconds: 12));
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        return body;
+      final decoded = jsonDecode(response.body);
+      final body = (decoded is Map) ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      if (response.statusCode != 200) {
+        throw Exception(body['error'] != null ? body['error'].toString() : 'Server menolak presensi pulang (HTTP ${response.statusCode}).');
       }
+      if (body['success'] != true) {
+        throw Exception(body['error'] != null ? body['error'].toString() : 'Server tidak mengembalikan sukses presensi pulang.');
+      }
+      return body;
     } catch (e) {
       print("[ApiService] Clock-out submit error: $e");
       rethrow;
     }
-    return null;
   }
 
   /// Submit Leave Request (Izin / Cuti / Sakit)

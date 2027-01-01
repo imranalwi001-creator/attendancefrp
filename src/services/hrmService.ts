@@ -3710,6 +3710,8 @@ export const hrmService = {
     }
 
     if (existing && existing.clockIn && !existing.clockOut && !data.clockOutPhoto) {
+      // GUARD: Jangan diam-diam mengembalikan objek presensi cached tanpa memastikan server.
+      // Jika hanya pembaruan foto, coba sinkronkan; jika tidak, lempar error agar UI tidak menampilkan sukses palsu.
       if (data.clockInPhoto) {
         existing.clockInPhoto = data.clockInPhoto as any;
         existing.photoIn = data.clockInPhoto;
@@ -3722,14 +3724,14 @@ export const hrmService = {
         hrmService.saveAttendances(all);
         window.dispatchEvent(new Event('hrm_attendance_updated'));
       }
-      return existing;
+      throw new Error('Presensi masuk sudah tercatat hari ini; tidak ada clock-in baru yang dikirim ke server.');
     }
 
     // Jika karyawan sudah menyelesaikan shift hari ini (clockOut sudah tercatat)
     // Cegah presensi masuk duplikat / tidak sengaja kecuali ada opsi eksplisit tugas darurat atau shift lanjutan
     if (existing && existing.clockOut && !data.isEmergencyOverride && !data.isEmergencyOvertime && !data.shiftId) {
       console.warn('[recordAttendance] Shift hari ini sudah selesai (clockOut sudah ada). Mencegah clock-in duplikat.');
-      return existing;
+      throw new Error('Shift hari ini sudah selesai (clock-out sudah tercatat); tidak ada clock-in baru.');
     }
 
     return await hrmService.recordClockIn({
