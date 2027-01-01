@@ -345,12 +345,12 @@ export const HrmManualLemburModal: React.FC<HrmManualLemburModalProps> = ({
 
   // Perhitungan Presisi Sesuai Aturan Baku PT FRP:
   // 1. Matching & Ichtiar:
-  //    • Hari Kerja: Jika <= 6 jam (termasuk < 4 jam) TIDAK DIPOTONG ISTIRAHAT; jika > 6 jam DIPOTONG ISTIRAHAT 1 JAM.
-  //      Pengali: 1 jam pertama 1.5x, jam berikutnya 2.0x.
-  //    • Hari OFF: DIPOTONG ISTIRAHAT 1 JAM jika > 1 jam, seluruh jam efektif PENGALI 2.0x.
+  //    • SELALU dipotong istirahat 1 jam (hari kerja maupun hari OFF).
+  //    • Hari Kerja: 1 jam pertama 1.5x, sisa 2.0x.
+  //    • Hari OFF: seluruh jam efektif 2.0x.
   // 2. Timbangan & Segel:
-  //    • Hari Kerja (< 5 jam atau ganti cuti/izin): TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, jam berikutnya 2.0x.
-  //    • Hari OFF (ganti cuti/izin di hari off): TANPA POTONGAN ISTIRAHAT, seluruh jam PENGALI 2.0x.
+  //    • TANPA POTONGAN ISTIRAHAT.
+  //    • Lembur < 5 jam: pengali 1.5x. Lembur >= 5 jam: pengali 2.0x.
   const overtimeCalculation = React.useMemo(() => {
     const rate = selectedUser?.overtimeRateOverride || 23381.79;
     let breakDeduction = 0;
@@ -359,34 +359,28 @@ export const HrmManualLemburModal: React.FC<HrmManualLemburModalProps> = ({
     let ruleAppliedLabel = '';
 
     if (isMatchingOrIchtiar) {
+      // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+      breakDeduction = durationHours > 1 ? 1 : 0;
+      effectiveHours = Math.max(0, durationHours - breakDeduction);
       if (isDayOff) {
-        breakDeduction = durationHours > 1 ? 1 : 0;
-        effectiveHours = Math.max(0, durationHours - breakDeduction);
         payHours = effectiveHours * 2.0;
         ruleAppliedLabel = 'Matching & Ichtiar (Hari OFF): Potongan Istirahat 1 Jam, Pengali 2.0x';
       } else {
-        breakDeduction = durationHours > 6 ? 1 : 0;
-        effectiveHours = Math.max(0, durationHours - breakDeduction);
         const h1 = Math.min(1, effectiveHours);
         const h2 = Math.max(0, effectiveHours - 1);
         payHours = (h1 * 1.5) + (h2 * 2.0);
-        ruleAppliedLabel = breakDeduction > 0
-          ? 'Matching & Ichtiar (Hari Kerja > 6 Jam): Potongan Istirahat 1 Jam, 1 Jam Pertama 1.5x, Sisa 2.0x'
-          : 'Matching & Ichtiar (Hari Kerja <= 6 Jam): Tanpa Potongan Istirahat, 1 Jam Pertama 1.5x, Sisa 2.0x';
+        ruleAppliedLabel = 'Matching & Ichtiar (Hari Kerja): Potongan Istirahat 1 Jam, 1 Jam Pertama 1.5x, Sisa 2.0x';
       }
     } else if (isTimbanganOrSegel) {
-      if (isDayOff) {
-        breakDeduction = 0;
-        effectiveHours = durationHours;
-        payHours = effectiveHours * 2.0;
-        ruleAppliedLabel = 'Timbangan & Segel (Hari OFF / Ganti Cuti): Tanpa Potongan Istirahat, Pengali 2.0x';
+      // Timbangan & Segel: tanpa potongan istirahat. Langsung 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+      breakDeduction = 0;
+      effectiveHours = durationHours;
+      if (durationHours < 5) {
+        payHours = effectiveHours * 1.5;
+        ruleAppliedLabel = 'Timbangan & Segel (< 5 Jam): Tanpa Potongan Istirahat, Pengali 1.5x';
       } else {
-        breakDeduction = 0;
-        effectiveHours = durationHours;
-        const h1 = Math.min(1, durationHours);
-        const h2 = Math.max(0, durationHours - 1);
-        payHours = (h1 * 1.5) + (h2 * 2.0);
-        ruleAppliedLabel = 'Timbangan & Segel (Hari Kerja): Tanpa Potongan Istirahat, 1 Jam Pertama 1.5x, Sisa 2.0x';
+        payHours = effectiveHours * 2.0;
+        ruleAppliedLabel = 'Timbangan & Segel (>= 5 Jam): Tanpa Potongan Istirahat, Pengali 2.0x';
       }
     } else if (isDayOff) {
       breakDeduction = durationHours > 1 ? 1 : 0;
@@ -558,7 +552,7 @@ export const HrmManualLemburModal: React.FC<HrmManualLemburModalProps> = ({
                   <div className="mt-2 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-[10px] flex items-start gap-1.5 font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Aturan Baku Divisi Timbangan & Segel:</strong> Lembur di bawah 5 jam atau relief hari kerja tanpa potongan istirahat (1.5x di 1 jam pertama, sisa 2.0x). Relief hari OFF <strong>TANPA POTONGAN ISTIRAHAT</strong> dan <strong>LANGSUNG PENGALI 2,0x</strong>.
+                      <strong>Aturan Baku Divisi Timbangan & Segel:</strong> <strong>TANPA POTONGAN ISTIRAHAT</strong>. Lembur di bawah 5 jam memakai <strong>pengali 1,5x</strong>. Lembur 5 jam ke atas <strong>LANGSUNG PENGALI 2,0x</strong>.
                     </span>
                   </div>
                 )}
@@ -566,7 +560,7 @@ export const HrmManualLemburModal: React.FC<HrmManualLemburModalProps> = ({
                   <div className="mt-2 p-2 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-indigo-800 dark:text-indigo-300 text-[10px] flex items-start gap-1.5 font-medium">
                     <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Aturan Baku Divisi Matching & Ichtiar:</strong> Hari kerja &le; 6 jam tanpa potongan (1.5x jam pertama, sisa 2.0x); hari kerja &gt; 6 jam potong 1 jam istirahat. Hari OFF potong 1 jam istirahat dan <strong>LANGSUNG PENGALI 2,0x</strong>.
+                      <strong>Aturan Baku Divisi Matching & Ichtiar:</strong> <strong>SELALU POTONG ISTIRAHAT 1 JAM</strong>. Hari kerja: pengali 1,5x di jam pertama, sisanya 2,0x. Hari OFF: seluruh jam efektif <strong>LANGSUNG PENGALI 2,0x</strong>.
                     </span>
                   </div>
                 )}

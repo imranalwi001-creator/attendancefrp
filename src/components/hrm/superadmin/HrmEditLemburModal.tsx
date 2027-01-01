@@ -326,12 +326,12 @@ export const HrmEditLemburModal: React.FC<HrmEditLemburModalProps> = ({
 
   // Perhitungan Presisi Sesuai Aturan Baku PT FRP:
   // 1. Matching & Ichtiar:
-  //    • Hari Kerja: Jika <= 6 jam (termasuk < 4 jam) TIDAK DIPOTONG ISTIRAHAT; jika > 6 jam DIPOTONG ISTIRAHAT 1 JAM.
-  //      Pengali: 1 jam pertama 1.5x, jam berikutnya 2.0x.
-  //    • Hari OFF: DIPOTONG ISTIRAHAT 1 JAM jika > 1 jam, seluruh jam efektif PENGALI 2.0x.
+  //    • SELALU dipotong istirahat 1 jam (hari kerja maupun hari OFF).
+  //    • Hari Kerja: 1 jam pertama 1.5x, sisa 2.0x.
+  //    • Hari OFF: seluruh jam efektif 2.0x.
   // 2. Timbangan & Segel:
-  //    • Hari Kerja (< 5 jam atau ganti cuti/izin): TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, jam berikutnya 2.0x.
-  //    • Hari OFF (ganti cuti/izin di hari off): TANPA POTONGAN ISTIRAHAT, seluruh jam PENGALI 2.0x.
+  //    • TANPA POTONGAN ISTIRAHAT.
+  //    • Lembur < 5 jam: pengali 1.5x. Lembur >= 5 jam: pengali 2.0x.
   const overtimeCalculation = useMemo(() => {
     const rate = record?.hourlyRate || 23381.79;
     let breakDeduction = 0;
@@ -340,34 +340,28 @@ export const HrmEditLemburModal: React.FC<HrmEditLemburModalProps> = ({
     let ruleAppliedLabel = '';
 
     if (isMatchingOrIchtiar) {
+      // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+      breakDeduction = durationHours > 1 ? 1 : 0;
+      effectiveHours = Math.max(0, durationHours - breakDeduction);
       if (isDayOff) {
-        breakDeduction = durationHours > 1 ? 1 : 0;
-        effectiveHours = Math.max(0, durationHours - breakDeduction);
         payHours = effectiveHours * 2.0;
         ruleAppliedLabel = 'Matching & Ichtiar (Hari OFF): Potongan Istirahat 1 Jam, Pengali 2.0x';
       } else {
-        breakDeduction = durationHours > 6 ? 1 : 0;
-        effectiveHours = Math.max(0, durationHours - breakDeduction);
         const h1 = Math.min(1, effectiveHours);
         const h2 = Math.max(0, effectiveHours - 1);
         payHours = (h1 * 1.5) + (h2 * 2.0);
-        ruleAppliedLabel = breakDeduction > 0
-          ? 'Matching & Ichtiar (Hari Kerja > 6 Jam): Potongan Istirahat 1 Jam, 1 Jam Pertama 1.5x, Sisa 2.0x'
-          : 'Matching & Ichtiar (Hari Kerja <= 6 Jam): Tanpa Potongan Istirahat, 1 Jam Pertama 1.5x, Sisa 2.0x';
+        ruleAppliedLabel = 'Matching & Ichtiar (Hari Kerja): Potongan Istirahat 1 Jam, 1 Jam Pertama 1.5x, Sisa 2.0x';
       }
     } else if (isTimbanganOrSegel) {
-      if (isDayOff) {
-        breakDeduction = 0;
-        effectiveHours = durationHours;
-        payHours = effectiveHours * 2.0;
-        ruleAppliedLabel = 'Timbangan & Segel (Hari OFF / Ganti Cuti): Tanpa Potongan Istirahat, Pengali 2.0x';
+      // Timbangan & Segel: tanpa potongan istirahat. Langsung 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+      breakDeduction = 0;
+      effectiveHours = durationHours;
+      if (durationHours < 5) {
+        payHours = effectiveHours * 1.5;
+        ruleAppliedLabel = 'Timbangan & Segel (< 5 Jam): Tanpa Potongan Istirahat, Pengali 1.5x';
       } else {
-        breakDeduction = 0;
-        effectiveHours = durationHours;
-        const h1 = Math.min(1, durationHours);
-        const h2 = Math.max(0, durationHours - 1);
-        payHours = (h1 * 1.5) + (h2 * 2.0);
-        ruleAppliedLabel = 'Timbangan & Segel (Hari Kerja): Tanpa Potongan Istirahat, 1 Jam Pertama 1.5x, Sisa 2.0x';
+        payHours = effectiveHours * 2.0;
+        ruleAppliedLabel = 'Timbangan & Segel (>= 5 Jam): Tanpa Potongan Istirahat, Pengali 2.0x';
       }
     } else if (isDayOff) {
       breakDeduction = durationHours > 1 ? 1 : 0;

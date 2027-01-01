@@ -4,6 +4,7 @@ import { pool, initDb } from './db.js';
 import { seedInitialUsers } from './seed.js';
 import {
   classifyFrpGroup,
+  getLeavePeriodStart,
   recalculateUserLeaveUsedDays,
   seedOfficialLeaveBaselines,
   recordLeaveSubmitLedger,
@@ -23,6 +24,57 @@ import {
   shiftYearMonth,
 } from './rosterContinuityEngine.js';
 import systemMaintenance from './systemMaintenance.js';
+
+// ─── KENDALA JALAN: SATU LOGIKA TOLERANSI MAKSIMAL 60 MENIT ───
+const TRAVEL_INCIDENT_MAX_GRACE_MINUTES = 60;
+
+function clampTravelGraceMinutes(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(TRAVEL_INCIDENT_MAX_GRACE_MINUTES, Math.round(n));
+}
+
+function minutesFromHHMM(value) {
+  const [h, m] = String(value || '').slice(0, 5).split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+// Keterlambatan dihitung sekali di sini: toleransi shift dan dispensasi kendala jalan
+// tidak pernah dijumlahkan, cukup ambil batas terbesar (maksimal 60 menit).
+function computeLatenessWithTravelGrace(delayMins, shiftToleranceMinutes, travelGraceMinutes) {
+  const travelGrace = clampTravelGraceMinutes(travelGraceMinutes);
+  const effectiveGrace = Math.max(Number(shiftToleranceMinutes) || 0, travelGrace);
+  const delay = Number(delayMins) || 0;
+  if (delay > effectiveGrace) {
+    return { status: 'terlambat', lateMinutes: delay - effectiveGrace, exempt: false };
+  }
+  return {
+    status: 'hadir',
+    lateMinutes: 0,
+    exempt: travelGrace > 0 && delay > 0 && delay <= travelGrace,
+  };
+}
+
+async function getActiveTravelIncidentForDate(db, userId, dateStr) {
+  try {
+    const res = await db.query(
+      `SELECT incident_type, grace_period_minutes
+       FROM hrm_field_travel_incidents
+       WHERE user_id = $1 AND status = 'approved'
+         AND (created_at AT TIME ZONE 'Asia/Makassar')::date = $2::date
+       ORDER BY created_at DESC LIMIT 1`,
+      [userId, dateStr]
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    const graceMinutes = clampTravelGraceMinutes(row.grace_period_minutes ?? TRAVEL_INCIDENT_MAX_GRACE_MINUTES);
+    if (graceMinutes <= 0) return null;
+    return { graceMinutes, label: row.incident_type || 'Kendala Perjalanan' };
+  } catch (err) {
+    console.warn('[Travel Incident Lookup Warn]:', err.message);
+    return null;
+  }
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -1871,6 +1923,7 @@ app.post('/api/attendances/clock-in', async (req, res) => {
     // 0. Profile & Device Binding Check (1 Karyawan = 1 HP Terdaftar)
     let validUserId = userId;
     let userProfile = null;
+    let crossMidnightForcedShift = null;
     const userRes = await pool.query(
       `SELECT p.id, p.full_name, p.email, p.nip, p.division_id, p.shift_id, p.operational_group,
               p.custom_start_time, p.custom_end_time, p.late_tolerance_minutes, p.device_id, p.device_model, 
@@ -1889,6 +1942,120 @@ app.post('/api/attendances/clock-in', async (req, res) => {
     }
 
     const isExempt = isExemptFieldOfficer(userProfile);
+
+    // ─── NORMALISASI TANGGAL CEKLOK LINTAS HARI (Shift III / SPKL Lembur Malam) ───
+    // Ceklok masuk dini hari (sebelum tengah hari) bisa merupakan lanjutan Shift III atau SPKL lembur
+    // tanggal sebelumnya yang melewati tengah malam. Jangan dicatat pada tanggal kalender hari ini,
+    // karena dapat menabrak jadwal Shift III hari ini dan menimbulkan presensi terlambat palsu.
+    try {
+      if (validUserId) {
+        const witaNowForDate = new Date(Date.now() + 8 * 3600000);
+        let requestedDateStr = date ? String(date).slice(0, 10) : witaNowForDate.toISOString().slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDateStr)) {
+          requestedDateStr = witaNowForDate.toISOString().slice(0, 10);
+        }
+        let checkInMinsForDate = witaNowForDate.getUTCHours() * 60 + witaNowForDate.getUTCMinutes();
+        if (time && typeof time === 'string' && /^\d{2}:\d{2}/.test(time)) {
+          const [cH, cM] = time.substring(0, 5).split(':').map(Number);
+          if (Number.isFinite(cH) && Number.isFinite(cM)) checkInMinsForDate = cH * 60 + cM;
+        }
+        if (checkInMinsForDate < 12 * 60) {
+          const baseUtc = Date.parse(`${requestedDateStr}T00:00:00Z`);
+          if (Number.isFinite(baseUtc)) {
+            const prevDateStr = new Date(baseUtc - 86400000).toISOString().slice(0, 10);
+            const toMins = (t) => {
+              const s = String(t || '').substring(0, 5);
+              if (!/^\d{2}:\d{2}$/.test(s)) return null;
+              const [h, m] = s.split(':').map(Number);
+              return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+            };
+            // 1. SPKL lembur lintas hari pada tanggal sebelumnya
+            const prevOtRes = await pool.query(
+              `SELECT start_time, end_time FROM hrm_overtime_records
+               WHERE user_id = $1 AND date = $2::date AND status = 'approved'
+                 AND start_time IS NOT NULL AND end_time IS NOT NULL`,
+              [validUserId, prevDateStr]
+            );
+            for (const otRow of prevOtRes.rows) {
+              const otS = String(otRow.start_time).substring(0, 5);
+              const otE = String(otRow.end_time).substring(0, 5);
+              const otStartMins = toMins(otS);
+              const otEndMins = toMins(otE);
+              if (otStartMins == null || otEndMins == null) continue;
+              const isCrossMidnightOt = otEndMins < otStartMins;
+              if (!isCrossMidnightOt || checkInMinsForDate > otEndMins) continue;
+              const existingNightAtt = await pool.query(
+                `SELECT id FROM hrm_attendances
+                 WHERE user_id = $1 AND attendance_date = $2::date AND clock_in IS NOT NULL
+                   AND ((EXTRACT(HOUR FROM clock_in) * 60 + EXTRACT(MINUTE FROM clock_in)) >= $3
+                        OR (EXTRACT(HOUR FROM clock_in) * 60 + EXTRACT(MINUTE FROM clock_in)) < $4)
+                   AND (LOWER(COALESCE(shift_name, '')) LIKE '%shift iii%'
+                        OR LOWER(COALESCE(shift_name, '')) LIKE '%shift 3%'
+                        OR LOWER(COALESCE(shift_name, '')) LIKE '%lembur%'
+                        OR LOWER(COALESCE(shift_name, '')) LIKE '%pengganti%')
+                 LIMIT 1`,
+                [validUserId, prevDateStr, otStartMins, otEndMins]
+              );
+              if (existingNightAtt.rows.length === 0) {
+                let forcedName = `Shift Pengganti / Lembur (${otS} - ${otE} WITA)`;
+                let forcedId = null;
+                const shMatch = await pool.query(
+                  `SELECT id, name FROM hrm_shifts WHERE start_time::text LIKE $1 AND end_time::text LIKE $2 LIMIT 1`,
+                  [`${otS}%`, `${otE}%`]
+                ).catch(() => ({ rows: [] }));
+                if (shMatch.rows.length > 0) {
+                  forcedId = shMatch.rows[0].id;
+                  forcedName = `Shift Pengganti / Lembur (${otS} - ${otE} WITA)`;
+                }
+                crossMidnightForcedShift = { id: forcedId, name: forcedName, startTime: otS, endTime: otE, isCrossDay: true };
+                date = prevDateStr;
+                break;
+              }
+            }
+            // 2. Jadwal Shift III lintas hari pada tanggal sebelumnya tanpa presensi malam
+            if (!crossMidnightForcedShift) {
+              const prevSchedRes = await pool.query(
+                `SELECT shift_id, shift_name, shift_code, start_time, end_time, is_off, is_night_shift
+                 FROM hrm_employee_schedules WHERE user_id = $1 AND schedule_date = $2::date LIMIT 1`,
+                [validUserId, prevDateStr]
+              );
+              if (prevSchedRes.rows.length > 0 && !prevSchedRes.rows[0].is_off) {
+                const ps = prevSchedRes.rows[0];
+                const sMins = toMins(ps.start_time);
+                const eMins = toMins(ps.end_time);
+                const isCrossMidnightSched = eMins != null && sMins != null && (eMins < sMins || Boolean(ps.is_night_shift));
+                if (isCrossMidnightSched && checkInMinsForDate <= eMins) {
+                  const existingNightAtt = await pool.query(
+                    `SELECT id FROM hrm_attendances
+                     WHERE user_id = $1 AND attendance_date = $2::date AND clock_in IS NOT NULL
+                       AND ((EXTRACT(HOUR FROM clock_in) * 60 + EXTRACT(MINUTE FROM clock_in)) >= $3
+                            OR (EXTRACT(HOUR FROM clock_in) * 60 + EXTRACT(MINUTE FROM clock_in)) < $4)
+                       AND (LOWER(COALESCE(shift_name, '')) LIKE '%shift iii%'
+                            OR LOWER(COALESCE(shift_name, '')) LIKE '%shift 3%'
+                            OR LOWER(COALESCE(shift_name, '')) LIKE '%lembur%'
+                            OR LOWER(COALESCE(shift_name, '')) LIKE '%pengganti%')
+                     LIMIT 1`,
+                    [validUserId, prevDateStr, sMins, eMins]
+                  );
+                  if (existingNightAtt.rows.length === 0) {
+                    crossMidnightForcedShift = {
+                      id: ps.shift_id || null,
+                      name: ps.shift_name || 'Shift III (22:30 - 07:30 WITA)',
+                      startTime: String(ps.start_time || '22:30').substring(0, 5),
+                      endTime: String(ps.end_time || '07:30').substring(0, 5),
+                      isCrossDay: true,
+                    };
+                    date = prevDateStr;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (crossMidnightErr) {
+      console.warn('[ClockIn] Cross-midnight date normalization warn:', crossMidnightErr.message);
+    }
 
     // Cek apakah presensi dilakukan dalam konteks Simulasi Sosialisasi (DIV-SIM)
     let isSimulationSession = false;
@@ -2592,6 +2759,15 @@ app.post('/api/attendances/clock-in', async (req, res) => {
       }
     }
 
+    // Terapkan shift yang dipaksa oleh deteksi sesi lintas hari (SPKL lembur malam / Shift III tanggal sebelumnya)
+    if (crossMidnightForcedShift) {
+      if (crossMidnightForcedShift.id) resolvedShiftId = crossMidnightForcedShift.id;
+      if (crossMidnightForcedShift.name) resolvedShiftName = crossMidnightForcedShift.name;
+      shiftStartTime = crossMidnightForcedShift.startTime;
+      shiftEndTime = crossMidnightForcedShift.endTime;
+      isCrossDay = Boolean(crossMidnightForcedShift.isCrossDay);
+    }
+
     // Auto-close presensi terbuka dari hari-hari sebelumnya yang belum clock-out agar tidak memblokir presensi hari ini
     await pool.query(
       `UPDATE hrm_attendances 
@@ -2645,6 +2821,7 @@ app.post('/api/attendances/clock-in', async (req, res) => {
       // Server-side authoritative late minutes computation
       let finalStatus = 'hadir';
       let finalLateMinutes = 0;
+      let travelDispensationNote = '';
 
       const isEmergencySession = Boolean(
         isEmergencyOverride ||
@@ -2783,12 +2960,17 @@ app.post('/api/attendances/clock-in', async (req, res) => {
           diff = (curMins + 1440) - startMins;
         }
 
-        if (diff > effectiveLateTolerance) {
-          finalStatus = 'terlambat';
-          finalLateMinutes = diff - effectiveLateTolerance;
-        } else {
-          finalStatus = 'hadir';
-          finalLateMinutes = 0;
+        // DISPENSASI KENDALA JALAN: memakai satu helper toleransi (maksimal 60 menit, tanpa hitung ganda)
+        const activeTravel = await getActiveTravelIncidentForDate(pool, validUserId, date);
+        const latenessResult = computeLatenessWithTravelGrace(
+          diff,
+          effectiveLateTolerance,
+          activeTravel?.graceMinutes || 0
+        );
+        finalStatus = latenessResult.status;
+        finalLateMinutes = latenessResult.lateMinutes;
+        if (latenessResult.exempt && activeTravel) {
+          travelDispensationNote = `[DISPENSASI KENDALA JALAN +${activeTravel.graceMinutes}m]`;
         }
       }
 
@@ -2796,7 +2978,7 @@ app.post('/api/attendances/clock-in', async (req, res) => {
       // Jika sudah ada sesi shift sebelumnya yang sudah selesai (clock_out IS NOT NULL), INSERT baris baru agar multi-shift tercatat terpisah.
       const finalNotes = isSimulationSession
         ? `[SIMULASI SOSIALISASI] ${notes || ''}`.trim()
-        : (notes || '');
+        : [notes || '', travelDispensationNote].filter(Boolean).join(' | ');
 
       const emptyAttRes = await pool.query(
         `SELECT id, notes, shift_id, shift_name FROM hrm_attendances
@@ -3288,7 +3470,8 @@ _Pesan otomatis resmi dari Sistem HRM Terpadu PT. FAWWAZ RESKI PERWIRA._`;
 }
 
 // Unified System & WhatsApp Alert to Leadership (Superadmin & Pimpinan)
-async function alertLeadershipViaWhatsAppAndSystem({ title, message, waMessage, link, metadata }) {
+async function alertLeadershipViaWhatsAppAndSystem({ title, message, waMessage, link, metadata, skipPhones = [] }) {
+  const skipSuffixes = new Set((skipPhones || []).map((p) => String(p || '').replace(/\D/g, '').slice(-9)).filter(Boolean));
   // 1. In-app WebSocket / Toast Broadcast
   broadcastNotification({
     title,
@@ -3320,7 +3503,7 @@ async function alertLeadershipViaWhatsAppAndSystem({ title, message, waMessage, 
 
       if (leader.phone) {
         const cleanP = leader.phone.replace(/\D/g, '');
-        if (cleanP) {
+        if (cleanP && !skipSuffixes.has(cleanP.slice(-9))) {
           sentNumbers.add(cleanP);
           await sendWhatsAppAlert({
             phone: leader.phone,
@@ -3335,7 +3518,7 @@ async function alertLeadershipViaWhatsAppAndSystem({ title, message, waMessage, 
     for (const dPhone of defaultLeadershipPhones) {
       const cleanD = dPhone.replace(/\D/g, '');
       const alreadySent = Array.from(sentNumbers).some(n => n.endsWith(cleanD.slice(-9)));
-      if (!alreadySent) {
+      if (!alreadySent && !skipSuffixes.has(cleanD.slice(-9))) {
         await sendWhatsAppAlert({
           phone: dPhone,
           message: waMessage || `${title}\n\n${message}`
@@ -4819,36 +5002,37 @@ app.post('/api/field-sentinel/travel-incident', async (req, res) => {
     const incidentConfigs = {
       ban_bocor: {
         label: 'Ban Bocor / Kempes',
-        graceMinutes: 45,
-        recommendation: 'Tepikan kendaraan di bahu jalan yang aman. Nyalakan lampu darurat. Cari tambal ban terdekat atau hubungi rekan untuk bantuan. Diberikan toleransi tambahan 45 menit.'
+        graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+        recommendation: 'Tepikan kendaraan di bahu jalan yang aman. Nyalakan lampu darurat. Cari tambal ban terdekat atau hubungi rekan untuk bantuan. Diberikan toleransi maksimal 60 menit.'
       },
       kehabisan_bensin: {
         label: 'Kehabisan Bensin',
-        graceMinutes: 30,
-        recommendation: 'Tuntun kendaraan ke trotoar/lokasi aman. Beli bahan bakar di SPBU / Pertashop terdekat atau minta rekan mengantarkan bensin darurat. Diberikan toleransi tambahan 30 menit.'
+        graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+        recommendation: 'Tuntun kendaraan ke trotoar/lokasi aman. Beli bahan bakar di SPBU / Pertashop terdekat atau minta rekan mengantarkan bensin darurat. Diberikan toleransi maksimal 60 menit.'
       },
       motor_rusak: {
         label: 'Kendaraan Mogok / Mesin Rusak',
-        graceMinutes: 60,
-        recommendation: 'Jangan memaksakan starter mesin berulang kali. Cari bengkel resmi/panggilan terdekat. Simpan bukti servis darurat. Diberikan toleransi dispensasi 60 menit.'
+        graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+        recommendation: 'Jangan memaksakan starter mesin berulang kali. Cari bengkel resmi/panggilan terdekat. Simpan bukti servis darurat. Diberikan toleransi maksimal 60 menit.'
       },
       kecelakaan_ringan: {
         label: 'Insiden / Kecelakaan Ringan',
-        graceMinutes: 60,
-        recommendation: 'Prioritaskan pertolongan medis pertama dan keselamatan fisik Anda. Jangan panik, segera hubungi keluarga/pimpinan jika butuh pendampingan. Diberikan dispensasi penuh.'
+        graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+        recommendation: 'Prioritaskan pertolongan medis pertama dan keselamatan fisik Anda. Jangan panik, segera hubungi keluarga/pimpinan jika butuh pendampingan. Diberikan toleransi maksimal 60 menit.'
       },
       cuaca_ekstrem: {
         label: 'Cuaca Ekstrem / Banjir / Pohon Tumbang',
-        graceMinutes: 60,
-        recommendation: 'Berteduh di bangunan kokoh yang aman. Hindari pohon rindang, papan reklame dan genangan air dalam. Diberikan toleransi cuaca 60 menit.'
+        graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+        recommendation: 'Berteduh di bangunan kokoh yang aman. Hindari pohon rindang, papan reklame dan genangan air dalam. Diberikan toleransi maksimal 60 menit.'
       }
     };
 
     const config = incidentConfigs[incidentType] || {
       label: 'Kendala Perjalanan Tak Terduga',
-      graceMinutes: 45,
-      recommendation: 'Jaga keselamatan diri dan segera menuju lokasi tugas setelah kendala teratasi.'
+      graceMinutes: TRAVEL_INCIDENT_MAX_GRACE_MINUTES,
+      recommendation: 'Jaga keselamatan diri dan segera menuju lokasi tugas setelah kendala teratasi. Diberikan toleransi maksimal 60 menit.'
     };
+    const graceMinutes = clampTravelGraceMinutes(config.graceMinutes || TRAVEL_INCIDENT_MAX_GRACE_MINUTES) || TRAVEL_INCIDENT_MAX_GRACE_MINUTES;
 
     await pool.query(
       `INSERT INTO hrm_field_travel_incidents (
@@ -4862,17 +5046,69 @@ app.post('/api/field-sentinel/travel-incident', async (req, res) => {
         latitude ? parseFloat(latitude) : null,
         longitude ? parseFloat(longitude) : null,
         accuracy ? parseFloat(accuracy) : null,
-        config.graceMinutes
+        graceMinutes
       ]
     );
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    await pool.query(
-      `UPDATE hrm_attendances 
-       SET notes = COALESCE(notes || ' | ', '') || $1
-       WHERE user_id = $2 AND (date = $3 OR attendance_date = $3);`,
-      [`[DISPENSASI PERJALANAN: ${config.label} (+${config.graceMinutes}m)]`, validUserId, todayStr]
-    );
+    // Tanggal WITA hari ini (bukan UTC) agar dispensasi tepat pada hari tugas
+    const todayStr = new Date(Date.now() + 8 * 3600000).toISOString().split('T')[0];
+
+    // Terapkan dispensasi pada presensi hari ini: dalam batas 60 menit tidak dianggap terlambat
+    const attRes = await pool.query(
+      `SELECT id, clock_in, late_minutes, notes FROM hrm_attendances
+       WHERE user_id = $1 AND attendance_date = $2::date AND clock_in IS NOT NULL
+       ORDER BY created_at DESC LIMIT 1`,
+      [validUserId, todayStr]
+    ).catch(() => ({ rows: [] }));
+
+    if (attRes.rows.length > 0) {
+      const att = attRes.rows[0];
+      let shiftStartStr = null;
+      try {
+        const schedRes = await pool.query(
+          `SELECT COALESCE(es.start_time::text, s.start_time::text) AS start_time
+           FROM hrm_employee_schedules es
+           LEFT JOIN hrm_shifts s ON es.shift_id = s.id OR s.code = es.shift_code
+           WHERE es.user_id = $1 AND es.schedule_date = $2::date LIMIT 1`,
+          [validUserId, todayStr]
+        );
+        if (schedRes.rows[0]?.start_time) shiftStartStr = String(schedRes.rows[0].start_time).slice(0, 5);
+        if (!shiftStartStr) {
+          const profShiftRes = await pool.query(
+            `SELECT COALESCE(p.custom_start_time, s.start_time::text) AS start_time
+             FROM hrm_profiles p LEFT JOIN hrm_shifts s ON p.shift_id = s.id
+             WHERE p.id = $1 LIMIT 1`,
+            [validUserId]
+          );
+          if (profShiftRes.rows[0]?.start_time) shiftStartStr = String(profShiftRes.rows[0].start_time).slice(0, 5);
+        }
+      } catch (_) {}
+
+      let delayMinsForAtt = Number(att.late_minutes || 0);
+      if (shiftStartStr) {
+        delayMinsForAtt = minutesFromHHMM(String(att.clock_in).slice(0, 5)) - minutesFromHHMM(shiftStartStr);
+        if (delayMinsForAtt < -720) delayMinsForAtt += 1440;
+      }
+      const corrected = computeLatenessWithTravelGrace(delayMinsForAtt, 0, graceMinutes);
+      const newStatus = corrected.status;
+      const newLateMinutes = corrected.lateMinutes;
+
+      await pool.query(
+        `UPDATE hrm_attendances
+         SET status = $1, late_minutes = $2,
+             notes = COALESCE(notes, '') || $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [newStatus, newLateMinutes, ` | [DISPENSASI KENDALA JALAN: ${config.label} (+${graceMinutes}m)]`, att.id]
+      );
+    } else {
+      await pool.query(
+        `UPDATE hrm_attendances
+         SET notes = COALESCE(notes, '') || $1
+         WHERE user_id = $2 AND attendance_date = $3::date;`,
+        [` | [DISPENSASI KENDALA JALAN: ${config.label} (+${graceMinutes}m)]`, validUserId, todayStr]
+      ).catch(() => {});
+    }
 
     const witaTimeStr = new Date().toLocaleTimeString('id-ID', {
       timeZone: 'Asia/Makassar',
@@ -4894,30 +5130,78 @@ app.post('/api/field-sentinel/travel-incident', async (req, res) => {
 📍 Lokasi GPS: ${mapsUrl} (Akurasi: ${accuracy || 10}m)
 
 🛡️ *STATUS DISPENSASI:*
-Diberikan perpanjangan toleransi *${config.graceMinutes} MENIT* otomatis tanpa potongan gaji atau sanksi kedisiplinan.`;
+Diberikan perpanjangan toleransi maksimal *${graceMinutes} MENIT* otomatis. Keterlambatan dalam batas toleransi *TIDAK dihitung terlambat* dan tanpa potongan gaji atau sanksi kedisiplinan.`;
+
+    // Notifikasi WhatsApp ke Korlap, K3, Admin, dan Superadmin (tanpa duplikasi nomor)
+    const sentPhones = [];
+    try {
+      const recRes = await pool.query(
+        `SELECT DISTINCT p.id, p.phone, p.full_name
+         FROM hrm_profiles p
+         LEFT JOIN hrm_roles r ON p.role_id = r.id
+         LEFT JOIN hrm_divisions d ON p.division_id = d.id
+         WHERE p.is_active = true
+           AND p.id <> $1
+           AND p.phone IS NOT NULL AND TRIM(p.phone) <> ''
+           AND (
+             p.id = (SELECT kepala_regu_id FROM hrm_profiles WHERE id = $1)
+             OR LOWER(COALESCE(NULLIF(TRIM(p.role_name), ''), r.name, '')) ~ '(korlap|kepala regu|k3|hse|admin|hrd|superadmin)'
+             OR LOWER(COALESCE(r.name, '')) ~ '(korlap|k3|admin|hrd|superadmin)'
+             OR LOWER(COALESCE(r.label, '')) ~ '(korlap|kepala regu|k3|admin|hrd|superadmin)'
+             OR LOWER(COALESCE(p.job_title, '')) ~ '(k3|hse|korlap|kepala regu)'
+             OR LOWER(COALESCE(d.name, '')) ~ '(k3|hse)'
+           )
+         ORDER BY p.phone`,
+        [validUserId]
+      );
+      const seen = new Set();
+      for (const row of recRes.rows) {
+        const clean = String(row.phone || '').replace(/\D/g, '');
+        if (clean.length < 9) continue;
+        const key = clean.slice(-9);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        sentPhones.push(clean);
+        await sendWhatsAppAlert({ phone: row.phone, message: waMessage }).catch(() => null);
+      }
+    } catch (waRecErr) {
+      console.warn('[Travel Incident WA Recipients Warn]:', waRecErr.message);
+    }
 
     await alertLeadershipViaWhatsAppAndSystem({
       title: `🚨 Laporan Kendala: ${user.full_name} (${config.label})`,
-      message: `Karyawan ${user.full_name} melaporkan kendala ${config.label}. Diberikan toleransi dispensasi ${config.graceMinutes} menit.`,
+      message: `Karyawan ${user.full_name} melaporkan kendala ${config.label}. Diberikan toleransi maksimal ${graceMinutes} menit dan tidak dihitung terlambat dalam batas toleransi.`,
       waMessage,
       link: '/admin/monitoring',
       metadata: {
         type: 'travel_incident',
         userId: validUserId,
         incidentType,
-        graceMinutes: config.graceMinutes,
+        graceMinutes,
         latitude,
         longitude,
         photoUrl
-      }
+      },
+      skipPhones: sentPhones
     });
+
+    await pool.query(
+      `INSERT INTO hrm_notifications (user_id, title, message, type, link, metadata, is_read, created_at)
+       VALUES ($1, $2, $3, 'info', '/pwa', $4, false, NOW())`,
+      [
+        validUserId,
+        `Laporan Kendala Diterima: ${config.label}`,
+        `Dispensasi maksimal ${graceMinutes} menit aktif. Dalam batas toleransi, keterlambatan tidak dihitung terlambat.`,
+        JSON.stringify({ type: 'travel_incident', graceMinutes, incidentType })
+      ]
+    ).catch(() => {});
 
     res.json({
       success: true,
       label: config.label,
-      graceMinutes: config.graceMinutes,
+      graceMinutes: graceMinutes,
       recommendation: config.recommendation,
-      message: `Laporan kendala perjalanan diterima. Anda diberikan toleransi dispensasi keterlambatan ${config.graceMinutes} menit.`
+      message: `Laporan kendala perjalanan diterima. Anda diberikan toleransi dispensasi keterlambatan maksimal ${graceMinutes} menit dan tidak dianggap terlambat dalam batas tersebut.`
     });
   } catch (err) {
     console.error('Travel incident error:', err);
@@ -8067,7 +8351,8 @@ app.get('/api/leaves/balance', async (req, res) => {
     }
     const p = profileRes.rows[0];
     const frpGroup = classifyFrpGroup(p);
-    let quota = parseInt(p.annual_leave_quota || (frpGroup === 'SHIPMENT' ? 9 : 12), 10);
+    const leavePeriodStart = frpGroup === 'SHIPMENT' ? '2027-01-01' : '2026-10-01';
+    let quota = parseInt(p.annual_leave_quota || 12, 10);
     let used = parseInt(p.used_leave_days || 0, 10);
 
     // Sinkronkan used_leave_days realtime dari ledger + pengajuan cuti tahunan aktif agar 100% konsisten dengan Rekap Admin
@@ -9193,30 +9478,20 @@ async function assignReliefSubstituteHelper({
   let payHours = 0;
 
   if (isMatchingOrIchtiar) {
+    // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+    breakDed = appliedDuration > 1 ? 1 : 0;
+    const effectiveHours = Math.max(0, appliedDuration - breakDed);
     if (reliefIsOff) {
-      // Hari OFF: dipotong 1 jam istirahat jika > 1 jam, langsung pengali 2.0x
-      breakDed = appliedDuration > 1 ? 1 : 0;
-      const effectiveHours = Math.max(0, appliedDuration - breakDed);
       payHours = effectiveHours * 2.0;
     } else {
-      // Hari Kerja: jika <= 6 jam tidak dipotong, jika > 6 jam dipotong 1 jam. Jam ke-1 @ 1.5x, sisa @ 2.0x
-      breakDed = appliedDuration > 6 ? 1 : 0;
-      const effectiveHours = Math.max(0, appliedDuration - breakDed);
       const h1 = Math.min(1, effectiveHours);
       const h2 = Math.max(0, effectiveHours - 1);
       payHours = (h1 * 1.5) + (h2 * 2.0);
     }
   } else if (isTimbanganOrSegel) {
+    // Timbangan & Segel: tanpa potongan istirahat, langsung 2.0x (kecuali lembur < 5 jam pakai 1.5x)
     breakDed = 0;
-    if (reliefIsOff) {
-      // Ganti di hari OFF: tanpa potongan istirahat, langsung pengali 2.0x
-      payHours = appliedDuration * 2.0;
-    } else {
-      // Ganti di hari kerja: tanpa potongan istirahat, 1 jam pertama 1.5x, sisa 2.0x
-      const h1 = Math.min(1, appliedDuration);
-      const h2 = Math.max(0, appliedDuration - 1);
-      payHours = (h1 * 1.5) + (h2 * 2.0);
-    }
+    payHours = appliedDuration < 5 ? appliedDuration * 1.5 : appliedDuration * 2.0;
   } else if (reliefIsOff) {
     breakDed = appliedDuration > 1 ? 1 : 0;
     const effectiveHours = Math.max(0, appliedDuration - breakDed);
@@ -10815,11 +11090,13 @@ app.post('/api/leaves', async (req, res) => {
          FROM hrm_leave_requests
          WHERE user_id = $1
            AND status = 'pending'
-           AND LOWER(COALESCE(leave_type, '')) IN ('cuti_tahunan', 'annual_leave', 'cuti')`,
-        [validUserId]
+           AND LOWER(COALESCE(leave_type, '')) IN ('cuti_tahunan', 'annual_leave', 'cuti')
+           AND start_date >= $2::date`,
+        [validUserId, getLeavePeriodStart(frpGrp)]
       );
       const pendingDays = parseInt(pendingRes.rows[0]?.pending_days || 0, 10);
-      const remainingQuota = Math.max(0, annualQuota - usedDays - pendingDays);
+      // recalculateUserLeaveUsedDays sudah menghitung cuti pending + approved, jangan kurangi pending dua kali
+      const remainingQuota = Math.max(0, annualQuota - usedDays);
 
       if (remainingQuota <= 0) {
         return res.status(400).json({
@@ -11119,15 +11396,8 @@ app.put('/api/leaves/:id', async (req, res) => {
     }
 
     // 4. Sinkronkan ledger & rekalkulasi akurat used_leave_days karyawan di hrm_profiles
+    // recalculateUserLeaveUsedDays menghitung pengajuan sekali; entri ledger per request tidak perlu ditambah lagi
     await pool.query('DELETE FROM hrm_leave_ledger WHERE leave_request_id = $1', [existing.id]).catch(() => {});
-    const isAnnual = nextType.toLowerCase().includes('tahunan') || nextType.toLowerCase() === 'annual_leave' || nextType.toLowerCase() === 'cuti';
-    if (nextStatus === 'approved' && isAnnual) {
-      await pool.query(
-        `INSERT INTO hrm_leave_ledger (user_id, leave_request_id, entry_type, days_delta, note, created_at)
-         VALUES ($1, $2, 'approved_edit', $3, $4, NOW())`,
-        [existing.user_id, existing.id, nextTotalDays, `Edit Superadmin: ${nextStart} s/d ${nextEnd} (${nextTotalDays} hari)`]
-      ).catch(() => {});
-    }
     await recalculateUserLeaveUsedDays(pool, existing.user_id).catch((e) =>
       console.warn('[Edit Leave Recalc Warn]:', e.message)
     );
@@ -11159,28 +11429,14 @@ app.delete('/api/leaves/:id', async (req, res) => {
     }
     const leave = lRes.rows[0];
 
-    // 1. Ambil seluruh hari cuti yang tercatat di ledger untuk pengajuan ini
-    const ledgerEntries = await pool.query(
-      `SELECT COALESCE(SUM(days_delta), 0) as total_delta 
-       FROM hrm_leave_ledger 
-       WHERE leave_request_id = $1`,
-      [leave.id]
-    );
-    const deductedDays = parseInt(ledgerEntries.rows[0]?.total_delta || 0, 10);
+    // 1. Hitung hari yang benar-benar dikembalikan (hanya cuti tahunan aktif, dihitung sekali dari total_days)
+    const isAnnualLeave = ['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(leave.leave_type || '').toLowerCase());
+    const deductedDays = isAnnualLeave && ['pending', 'approved'].includes(String(leave.status || '').toLowerCase())
+      ? Math.max(0, Number(leave.total_days || 1))
+      : 0;
 
-    // 2. Hapus entri ledger terkait pengajuan ini
+    // 2. Hapus entri ledger terkait pengajuan ini (tidak dipakai untuk rollback agar tidak hitung ganda)
     await pool.query('DELETE FROM hrm_leave_ledger WHERE leave_request_id = $1', [leave.id]);
-
-    // 3. Rollback kuota di hrm_profiles jika ada hari yang terpotong
-    if (deductedDays > 0) {
-      await pool.query(
-        `UPDATE hrm_profiles 
-         SET used_leave_days = GREATEST(0, used_leave_days - $1),
-             updated_at = NOW() 
-         WHERE id = $2`,
-        [deductedDays, leave.user_id]
-      );
-    }
 
     // 4. Hapus relief substitutes & overtime records terkait
     const subRecords = await pool.query(
@@ -11228,8 +11484,11 @@ app.delete('/api/leaves/:id', async (req, res) => {
       }
     }
 
-    // 6. Hapus pengajuan cuti
+    // 6. Hapus pengajuan cuti lalu hitung ulang used_leave_days dari sumber tunggal (request + baseline/manual)
     await pool.query('DELETE FROM hrm_leave_requests WHERE id = $1', [leave.id]);
+    await recalculateUserLeaveUsedDays(pool, leave.user_id).catch((e) =>
+      console.warn('[DeleteLeave Recalc Warn]:', e.message)
+    );
 
     res.json({
       success: true,
@@ -12115,38 +12374,27 @@ app.post('/api/overtime', async (req, res) => {
       }
       comp = Math.round(payHours * officialRate);
     } else if (isMatchingOrIchtiar) {
-      // 1. MATCHING & ICHTIAR:
-      // • Hari OFF: Dipotong 1 jam istirahat jika > 1 jam, langsung pengali 2.0x
-      // • Hari Kerja: <= 6 jam (termasuk < 4 jam) TIDAK DIPOTONG ISTIRAHAT; > 6 jam dipotong 1 jam. Jam ke-1 1.5x, sisa 2.0x
+      // 1. MATCHING & ICHTIAR: selalu dipotong istirahat 1 jam.
+      // Hari OFF: seluruh jam efektif 2.0x. Hari Kerja: jam ke-1 1.5x, sisa 2.0x.
+      const breakDed = hours > 1 ? 1 : 0;
+      const eff = Math.max(0, hours - breakDed);
       if (isDayOff) {
         finalRateMultiplier = 2.0;
-        const breakDed = hours > 1 ? 1 : 0;
-        payHours = Math.max(0, hours - breakDed) * 2.0;
+        payHours = eff * 2.0;
         comp = Math.round(payHours * officialRate);
       } else {
-        const breakDed = hours > 6 ? 1 : 0;
-        const eff = Math.max(0, hours - breakDed);
         const h1 = Math.min(1, eff);
         const h2 = Math.max(0, eff - 1);
         payHours = (h1 * 1.5) + (h2 * 2.0);
-        finalRateMultiplier = hours === 1 ? 1.5 : 2.0;
+        finalRateMultiplier = eff <= 1 ? 1.5 : 2.0;
         comp = Math.round(payHours * officialRate);
       }
     } else if (isTimbanganOrSegel) {
-      // 2. TIMBANGAN & SEGEL:
-      // • Hari OFF (ganti cuti/izin di hari off): TANPA POTONGAN ISTIRAHAT, langsung 2.0x
-      // • Hari Kerja (< 5 jam atau ganti cuti/izin): TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, sisa 2.0x
-      if (isDayOff) {
-        finalRateMultiplier = 2.0;
-        payHours = hours * 2.0;
-        comp = Math.round(payHours * officialRate);
-      } else {
-        const h1 = Math.min(1, hours);
-        const h2 = Math.max(0, hours - 1);
-        payHours = (h1 * 1.5) + (h2 * 2.0);
-        finalRateMultiplier = hours === 1 ? 1.5 : 2.0;
-        comp = Math.round(payHours * officialRate);
-      }
+      // 2. TIMBANGAN & SEGEL: TANPA POTONGAN ISTIRAHAT.
+      // Langsung pengali 2.0x, kecuali lembur di bawah 5 jam memakai pengali 1.5x.
+      finalRateMultiplier = hours < 5 ? 1.5 : 2.0;
+      payHours = hours < 5 ? hours * 1.5 : hours * 2.0;
+      comp = Math.round(payHours * officialRate);
     } else if (isDayOff) {
       // 3. SHIPMENT UMUM LAINNYA:
       finalRateMultiplier = 2.0;
@@ -12416,9 +12664,12 @@ app.put('/api/overtime/:id/status', async (req, res) => {
     }
 
     const divUpper = String(ot.division_name || '').toUpperCase();
+    const nameLower = String(ot.user_name || '').toLowerCase();
+    const nipUpper = String(ot.user_nip || '').toUpperCase();
     const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-    const isMatching = divUpper.includes('MATCHING');
+    const isMatchingOrIchtiar = divUpper.includes('MATCHING') || nameLower.includes('ichtiar') || nameLower.includes('icthiar') || nipUpper.replace(/[^A-Z0-9]/g, '') === 'FR07044';
     const descLower = String(ot.task_description || '').toLowerCase();
+    const isDayOff = Boolean(isHolidayOrWeekend || descLower.includes('[off]') || descLower.includes('libur roster') || descLower.includes('hari libur'));
     const isReliefDuty = Boolean(
       isHolidayOrWeekend ||
       descLower.includes('pengganti') ||
@@ -12432,15 +12683,22 @@ app.put('/api/overtime/:id/status', async (req, res) => {
     let compensation = 0;
     let payHours = 0;
     if (isTimbanganOrSegel) {
-      // 1. Divisi Timbangan & Segel (Hari Kerja / OFF / Tanggal Merah):
-      // Tanpa potongan istirahat (0 jam) dan langsung pengali 2.0x (tanpa 1.5x)
-      payHours = finalHours * 2.0;
+      // 1. Divisi Timbangan & Segel:
+      // Tanpa potongan istirahat (0 jam). Langsung pengali 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+      payHours = finalHours < 5 ? finalHours * 1.5 : finalHours * 2.0;
       compensation = Math.round(payHours * officialRate);
-    } else if (isMatching) {
-      // 2. Divisi Matching (Hari Kerja / OFF / Tanggal Merah):
-      // Dikenakan potongan istirahat 1 jam dan langsung pengali 2.0x (tanpa 1.5x)
+    } else if (isMatchingOrIchtiar) {
+      // 2. Divisi Matching & Ichtiar: selalu potong istirahat 1 jam.
+      // Hari Kerja: jam ke-1 1.5x, sisa 2.0x. Hari OFF: seluruh jam efektif 2.0x.
       const breakDed = finalHours > 1 ? 1 : 0;
-      payHours = Math.max(0, finalHours - breakDed) * 2.0;
+      const eff = Math.max(0, finalHours - breakDed);
+      if (isDayOff) {
+        payHours = eff * 2.0;
+      } else {
+        const h1 = Math.min(1, eff);
+        const h2 = Math.max(0, eff - 1);
+        payHours = (h1 * 1.5) + (h2 * 2.0);
+      }
       compensation = Math.round(payHours * officialRate);
     } else if (isReliefDuty) {
       // 3. Divisi Shipment lainnya (Pengganti Shift / Hari Libur OFF): Langsung Pengali 2.0x
@@ -12669,38 +12927,26 @@ app.put('/api/overtime/:id', async (req, res, next) => {
       }
       compensation = Math.round(payHours * officialRate);
     } else if (isMatchingOrIchtiar) {
-      // 1. MATCHING & ICHTIAR:
-      // • Hari OFF: Dipotong 1 jam istirahat jika > 1 jam, langsung pengali 2.0x
-      // • Hari Kerja: <= 6 jam (termasuk < 4 jam) TIDAK DIPOTONG ISTIRAHAT; > 6 jam dipotong 1 jam. Jam ke-1 1.5x, sisa 2.0x
+      // 1. MATCHING & ICHTIAR: selalu potong istirahat 1 jam.
+      // Hari OFF: seluruh jam efektif 2.0x. Hari Kerja: jam ke-1 1.5x, sisa 2.0x.
+      const breakDed = finalHours > 1 ? 1 : 0;
+      const eff = Math.max(0, finalHours - breakDed);
       if (isDayOff) {
         finalRateMultiplier = 2.0;
-        const breakDed = finalHours > 1 ? 1 : 0;
-        payHours = Math.max(0, finalHours - breakDed) * 2.0;
-        compensation = Math.round(payHours * officialRate);
+        payHours = eff * 2.0;
       } else {
-        const breakDed = finalHours > 6 ? 1 : 0;
-        const eff = Math.max(0, finalHours - breakDed);
         const h1 = Math.min(1, eff);
         const h2 = Math.max(0, eff - 1);
         payHours = (h1 * 1.5) + (h2 * 2.0);
-        finalRateMultiplier = finalHours === 1 ? 1.5 : 2.0;
-        compensation = Math.round(payHours * officialRate);
+        finalRateMultiplier = eff <= 1 ? 1.5 : 2.0;
       }
+      compensation = Math.round(payHours * officialRate);
     } else if (isTimbanganOrSegel) {
-      // 2. TIMBANGAN & SEGEL:
-      // • Hari OFF (ganti cuti/izin di hari off): TANPA POTONGAN ISTIRAHAT, langsung 2.0x
-      // • Hari Kerja (< 5 jam atau ganti cuti/izin): TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, sisa 2.0x
-      if (isDayOff) {
-        finalRateMultiplier = 2.0;
-        payHours = finalHours * 2.0;
-        compensation = Math.round(payHours * officialRate);
-      } else {
-        const h1 = Math.min(1, finalHours);
-        const h2 = Math.max(0, finalHours - 1);
-        payHours = (h1 * 1.5) + (h2 * 2.0);
-        finalRateMultiplier = finalHours === 1 ? 1.5 : 2.0;
-        compensation = Math.round(payHours * officialRate);
-      }
+      // 2. TIMBANGAN & SEGEL: TANPA POTONGAN ISTIRAHAT.
+      // Langsung 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+      finalRateMultiplier = finalHours < 5 ? 1.5 : 2.0;
+      payHours = finalHours < 5 ? finalHours * 1.5 : finalHours * 2.0;
+      compensation = Math.round(payHours * officialRate);
     } else if (isDayOff) {
       // 3. SHIPMENT UMUM LAINNYA:
       finalRateMultiplier = 2.0;
@@ -18403,6 +18649,95 @@ Tembusan: Korlap, K3 & Admin HRD.`;
 // Menutup presensi pulang secara otomatis di jam akhir shift bagi karyawan yang:
 // a) Sudah lewat jam shift >= 2 jam (diffMins >= 120), ATAU
 // b) Terdeteksi di luar area kerja (is_out_of_bounds) setelah jam shift usai, ATAU
+// ⚡ STANDAR JAM BAKU SHIFT PT FRP (Shift I = 8 jam, Shift II = 7 jam, Shift III = 9 jam)
+// Durasi lembur otomatis yang melekat pada shift tidak boleh melebihi/mengurangi jam baku shift.
+const STANDARD_SHIFT_META_BY_CODE = {
+  P: { hours: 8, start: '07:30', end: '15:30' },
+  S: { hours: 7, start: '15:30', end: '22:30' },
+  M: { hours: 9, start: '22:30', end: '07:30' },
+  DAY: { hours: 8, start: '07:30', end: '16:30' },
+  'DAY-PIM': { hours: 8, start: '08:00', end: '16:00' },
+  'P-PP': { hours: 8, start: '08:00', end: '16:00' },
+  'S-PP': { hours: 8, start: '16:00', end: '23:59' },
+  PAOTERE: { hours: 16, start: '08:00', end: '23:59' },
+  SHIFTKOO: { hours: 8, start: '08:00', end: '16:00' },
+};
+
+function normalizeStandardShiftCode(code) {
+  const c = String(code || '').trim().toUpperCase();
+  if (!c) return '';
+  if (c === 'P' || c === '1' || c === 'SHIFT I' || c === 'SHIFT 1' || c === 'SHIFT1' || c === 'SHF-I') return 'P';
+  if (c === 'S' || c === '2' || c === 'SHIFT II' || c === 'SHIFT 2' || c === 'SHIFT2' || c === 'SHF-II') return 'S';
+  if (c === 'M' || c === '3' || c === 'SHIFT III' || c === 'SHIFT 3' || c === 'SHIFT3' || c === 'SHF-III') return 'M';
+  if (c.startsWith('DAY-PIM') || c.includes('PIMPINAN')) return 'DAY-PIM';
+  if (c.startsWith('DAY')) return 'DAY';
+  if (c === 'P-PP' || c.includes('PACKING I')) return 'P-PP';
+  if (c === 'S-PP' || c.includes('PACKING II')) return 'S-PP';
+  if (c.includes('PAOTERE')) return 'PAOTERE';
+  if (c.includes('KOORDINATOR')) return 'SHIFTKOO';
+  return c;
+}
+
+function formatShiftClock(value) {
+  const s = String(value || '').trim();
+  if (!s) return '';
+  return s.slice(0, 5);
+}
+
+// Resolusi jam standar shift karyawan pada tanggal tertentu (jadwal roster diutamakan, lalu shift profil).
+async function resolveEmployeeShiftStandardForDate(userId, dateStr) {
+  const dateKey = normalizeHolidayDateKey(dateStr);
+  try {
+    if (dateKey) {
+      const schedRes = await pool.query(
+        `SELECT shift_code, shift_name, start_time, end_time, duration_hours, is_off
+         FROM hrm_employee_schedules
+         WHERE user_id = $1 AND schedule_date = $2::date LIMIT 1`,
+        [userId, dateKey]
+      );
+      const sched = schedRes.rows[0];
+      const rawCode = String(sched?.shift_code || '').toUpperCase().trim();
+      if (sched && !sched.is_off && rawCode && rawCode !== 'OFF' && rawCode !== 'LIBUR') {
+        const code = normalizeStandardShiftCode(rawCode);
+        const meta = STANDARD_SHIFT_META_BY_CODE[code];
+        let hours = Number(sched.duration_hours) > 0 ? Number(sched.duration_hours) : (meta?.hours || 8);
+        if (code === 'DAY' || code === 'DAY-PIM') hours = 8;
+        return {
+          hours,
+          start: formatShiftClock(sched.start_time) || meta?.start || '',
+          end: formatShiftClock(sched.end_time) || meta?.end || '',
+          code,
+          shiftName: sched.shift_name || '',
+        };
+      }
+    }
+
+    const profRes = await pool.query(
+      `SELECT ps.code, ps.name, ps.start_time, ps.end_time
+       FROM hrm_profiles p
+       LEFT JOIN hrm_shifts ps ON ps.id = p.shift_id
+       WHERE p.id = $1 LIMIT 1`,
+      [userId]
+    );
+    const prof = profRes.rows[0];
+    if (prof && prof.code) {
+      const code = normalizeStandardShiftCode(prof.code);
+      const meta = STANDARD_SHIFT_META_BY_CODE[code];
+      const hours = meta?.hours || 8;
+      return {
+        hours,
+        start: meta?.start || formatShiftClock(prof.start_time),
+        end: meta?.end || formatShiftClock(prof.end_time),
+        code,
+        shiftName: prof.name || '',
+      };
+    }
+  } catch (err) {
+    console.warn('[ShiftStandard] Gagal resolve standar shift:', err.message);
+  }
+  return null;
+}
+
 // ⚡ AUTO-LEMBUR KHUSUS PACKING PLANT (FR07077, FR07080) & MATCHING PAOTERE (FR07078, FR07079)
 // Hari biasa TIDAK ada lembur otomatis (hanya 2 shift: Shift I 08:00-16:00 & Shift II 16:00-24:00, tanpa Shift III).
 // Auto-lembur HANYA berlaku jika masuk bertepatan dengan Tanggal Merah / Hari Raya Nasional (hrm_national_holidays) -> otomatis hitung lembur 2.0x tanpa pengajuan SPKL.
@@ -18457,12 +18792,15 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
   const realHours = Math.min(16, Math.round((diffMins / 60) * 10) / 10);
   if (realHours < 0.5) return;
 
-  const breakDed = realHours > 1 ? 1 : 0;
-  const payHours = Math.max(0, realHours - breakDed) * 2.0;
+  // Jam lembur mengikuti durasi baku shift (Shift I 8j, Shift II 7j, Shift III 9j, dll), bukan selisih ceklok.
+  const standardShift = await resolveEmployeeShiftStandardForDate(userId, attDateStr);
+  const effectiveHours = standardShift?.hours > 0 ? standardShift.hours : Math.min(16, realHours);
+  const breakDed = effectiveHours > 1 ? 1 : 0;
+  const payHours = Math.max(0, effectiveHours - breakDed) * 2.0;
   const comp = Math.round(payHours * officialRate);
   const rateMultiplier = 2.0;
-  const otStart = String(clockInStr || '08:00').slice(0, 5);
-  const otEnd = outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5);
+  const otStart = standardShift?.start || String(clockInStr || '08:00').slice(0, 5);
+  const otEnd = standardShift?.end || (outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5));
   const sourceTag = 'auto_national_holiday';
   const taskDesc = `[TANGGAL MERAH] Lembur Otomatis Hari Libur Nasional (${holidayName})`;
   const approverName = 'Sistem Otomatis (Tanggal Merah Nasional)';
@@ -18491,7 +18829,7 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
            task_description = $7,
            updated_at = NOW()
          WHERE id = $8`,
-        [otStart, otEnd, realHours, officialRate, comp, rateMultiplier, taskDesc, ex.id]
+        [otStart, otEnd, effectiveHours, officialRate, comp, rateMultiplier, taskDesc, ex.id]
       );
     }
     return;
@@ -18506,14 +18844,14 @@ async function syncPackingPlantPaotereAutoOvertime(userId, attDateStr, clockInSt
      ) VALUES ($1, $2::date, $3::time, $4::time, $4, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
     [
       userId, attDateStr, otStart, otEnd,
-      realHours, taskDesc,
+      effectiveHours, taskDesc,
       officialRate, comp,
       approverName,
       `Auto-lembur Tanggal Merah: ${holidayName}`,
       rateMultiplier, sourceTag,
     ]
   );
-  console.log(`[Auto-OT] ${emp.full_name} (${emp.nip}) ${attDateStr} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
+  console.log(`[Auto-OT] ${emp.full_name} (${emp.nip}) ${attDateStr} ${otStart}-${otEnd} (${effectiveHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
 }
 
 // ⚡ AUTO-LEMBUR DAY SHIFT PADA CUTI BERSAMA & NATAL 24-25 DESEMBER 2026
@@ -18599,18 +18937,22 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
   const realHours = Math.min(16, Math.round((diffMins / 60) * 10) / 10);
   if (realHours < 0.5) return;
 
+  // Jam lembur mengikuti durasi baku shift (Shift I 8j, Shift II 7j, Shift III 9j, dll), bukan selisih ceklok.
+  const standardShift = await resolveEmployeeShiftStandardForDate(userId, dateKey);
+  const effectiveHours = standardShift?.hours > 0 ? standardShift.hours : realHours;
+
   const divUpper = String(emp.division_name || '').toUpperCase();
   const isRumahTangga = groupUp === 'RUMAH TANGGA' || divUpper.includes('WISMA') || divUpper.includes('RUMAH TANGGA');
   const isTimbanganOrSegel = divUpper.includes('TIMBANGAN') || divUpper.includes('SEGEL');
-  const breakDed = (!isRumahTangga && !isTimbanganOrSegel && realHours > 1) ? 1 : 0;
-  const payHours = Math.max(0, realHours - breakDed) * 2.0;
+  const breakDed = (!isRumahTangga && !isTimbanganOrSegel && effectiveHours > 1) ? 1 : 0;
+  const payHours = Math.max(0, effectiveHours - breakDed) * 2.0;
 
   const baseSalary = Number(emp.base_salary) > 0 ? Number(emp.base_salary) : 4045050;
   const hourlyRate = Number(emp.hourly_rate) > 0 ? Math.round(Number(emp.hourly_rate)) : Math.round(baseSalary / 173);
   const comp = Math.round(payHours * hourlyRate);
   const rateMultiplier = 2.0;
-  const otStart = String(clockInStr || '07:30').slice(0, 5);
-  const otEnd = outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5);
+  const otStart = standardShift?.start || String(clockInStr || '07:30').slice(0, 5);
+  const otEnd = standardShift?.end || (outMins >= 1440 ? '23:59' : String(clockOutStr).slice(0, 5));
   const holidayLabel = dateKey === '2026-12-24' ? 'Cuti Bersama Khusus Day Shift' : 'Hari Raya Natal';
   const sourceTag = isDayShift ? 'auto_day_shift_holiday' : 'auto_presensi_hari_raya';
   const taskDesc = isDayShift
@@ -18644,7 +18986,7 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
            task_description = $7,
            updated_at = NOW()
          WHERE id = $8`,
-        [otStart, otEnd, realHours, hourlyRate, comp, rateMultiplier, taskDesc, ex.id]
+        [otStart, otEnd, effectiveHours, hourlyRate, comp, rateMultiplier, taskDesc, ex.id]
       );
     }
     return;
@@ -18659,7 +19001,7 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
      ) VALUES ($1, $2::date, $3::time, $4::time, $4, $5, $5, $6, $7, $8, 'approved', 'post_shift', $9, $10, $11, $12)`,
     [
       userId, dateKey, otStart, otEnd,
-      realHours, taskDesc,
+      effectiveHours, taskDesc,
       hourlyRate, comp,
       approverName,
       isDayShift
@@ -18668,7 +19010,7 @@ async function syncDayShiftHolidayAutoOvertime(userId, attDateStr, clockInStr, c
       rateMultiplier, sourceTag,
     ]
   );
-  console.log(`[Auto-OT${isDayShift ? ' DayShift' : ''}] ${emp.full_name} (${emp.nip}) ${dateKey} ${otStart}-${otEnd} (${realHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
+  console.log(`[Auto-OT${isDayShift ? ' DayShift' : ''}] ${emp.full_name} (${emp.nip}) ${dateKey} ${otStart}-${otEnd} (${effectiveHours}j, Rp ${comp.toLocaleString('id-ID')}) [${sourceTag}]`);
 }
 
 // c) Presensi hari kemarin yang belum ditutup (isPastDate)

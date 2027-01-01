@@ -76,6 +76,7 @@ import { fieldSentinelService } from '@/services/fieldSentinelService';
 import { emergencyAlertService } from '@/services/emergencyAlertAudioService';
 import { hrmHolidayService } from '@/services/hrmHolidayService';
 import { HrmFieldAuthorityMobileModal } from '@/components/hrm/HrmFieldAuthorityMobileModal';
+import { HrmPwaPhotoCaptureModal } from '@/components/hrm/HrmPwaPhotoCaptureModal';
 import { HrmPwaPersonalCalendarView } from '@/components/hrm/HrmPwaPersonalCalendarView';
 import { HrmPwaSplashScreen } from '@/components/pwa/HrmPwaSplashScreen';
 import { HrmGhostBanner } from '@/components/hrm/HrmGhostBanner';
@@ -86,7 +87,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import defaultAvatar from '@/assets/logo.png';
 import { resolveEffectiveShift, checkShiftClockInWindow, checkShiftClockOutWindow, determineNextContinuousShift, NextContinuousShiftInfo, calculateAttendanceLateness, isShiftOffDay, formatShiftLabel, formatShiftHours, resolveContinuousDutyShift } from '@/lib/hrmShiftResolver';
-import { compressImageFile } from '@/lib/imageCompressor';
 import { DatePicker } from '@/components/ui/date-picker';
 import { TimePicker } from '@/components/ui/time-picker';
 
@@ -94,14 +94,48 @@ interface HrmPwaAttendanceViewProps {
   onSwitchToDesktop?: () => void;
 }
 
+const TRAVEL_INCIDENT_MAX_GRACE_MINUTES = 60;
+
+type LeaveDraft = {
+  open: boolean;
+  leaveType: LeaveRequest['leaveType'];
+  leaveStartDate: string;
+  leaveEndDate: string;
+  leaveReason: string;
+  leaveProofPhoto: string;
+};
+
+function readLeaveDraft(key: string): Partial<LeaveDraft> {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
 export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSwitchToDesktop }) => {
   const { user, logout, refreshUser } = useHrmAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const isDarkMode = resolvedTheme === 'dark';
   const toggleThemeMode = () => setTheme(isDarkMode ? 'light' : 'dark');
+  const leaveDraftKey = user?.id ? `hrm_leave_draft_${user.id}` : 'hrm_leave_draft';
 
-  // Active Bottom Tab: 'beranda' | 'riwayat' | 'aktivitas' | 'akun'
-  const [activeTab, setActiveTab] = useState<'beranda' | 'riwayat' | 'aktivitas' | 'akun'>('beranda');
+  // Active Bottom Tab: 'beranda' | 'riwayat' | 'aktivitas' | 'akun' (dipulihkan setelah PWA reload)
+  const [activeTab, setActiveTab] = useState<'beranda' | 'riwayat' | 'aktivitas' | 'akun'>(() => {
+    try {
+      const saved = sessionStorage.getItem('hrm_pwa_active_tab');
+      if (saved === 'beranda' || saved === 'riwayat' || saved === 'aktivitas' || saved === 'akun') return saved;
+    } catch (_) {}
+    return 'beranda';
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('hrm_pwa_active_tab', activeTab);
+    } catch (_) {}
+  }, [activeTab]);
   const [riwayatViewMode, setRiwayatViewMode] = useState<'kalender' | 'log'>('kalender');
 
   // PWA Splash Screen Preview State
@@ -330,15 +364,34 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
     return bankPosts.find((p) => p.isRelief === true);
   }, [bankPosts]);
 
-  // Leave / Cuti Management States (Tab Aktivitas)
-  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
-  const [leaveType, setLeaveType] = useState<LeaveRequest['leaveType']>('annual_leave');
-  const [leaveStartDate, setLeaveStartDate] = useState('');
-  const [leaveEndDate, setLeaveEndDate] = useState('');
-  const [leaveReason, setLeaveReason] = useState('');
+  // Leave / Cuti Management States (Tab Aktivitas) + draft restore setelah PWA reload
+  const initialLeaveDraft = useMemo(() => readLeaveDraft(leaveDraftKey), [leaveDraftKey]);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(() => Boolean(initialLeaveDraft.open));
+  const [leaveType, setLeaveType] = useState<LeaveRequest['leaveType']>(initialLeaveDraft.leaveType || 'annual_leave');
+  const [leaveStartDate, setLeaveStartDate] = useState(initialLeaveDraft.leaveStartDate || '');
+  const [leaveEndDate, setLeaveEndDate] = useState(initialLeaveDraft.leaveEndDate || '');
+  const [leaveReason, setLeaveReason] = useState(initialLeaveDraft.leaveReason || '');
   const [isSubmittingLeave, setIsSubmittingLeave] = useState(false);
   const [userLeaves, setUserLeaves] = useState<LeaveRequest[]>([]);
-  const [leaveProofPhoto, setLeaveProofPhoto] = useState<string>('');
+  const [leaveProofPhoto, setLeaveProofPhoto] = useState<string>(initialLeaveDraft.leaveProofPhoto || '');
+  const [photoCaptureTarget, setPhotoCaptureTarget] = useState<'leave' | 'overtime' | 'travel' | null>(null);
+
+  useEffect(() => {
+    try {
+      if (leaveModalOpen) {
+        sessionStorage.setItem(leaveDraftKey, JSON.stringify({
+          open: true,
+          leaveType,
+          leaveStartDate,
+          leaveEndDate,
+          leaveReason,
+          leaveProofPhoto,
+        }));
+      } else {
+        sessionStorage.removeItem(leaveDraftKey);
+      }
+    } catch (_) {}
+  }, [leaveModalOpen, leaveType, leaveStartDate, leaveEndDate, leaveReason, leaveProofPhoto, leaveDraftKey]);
 
   // ─── TRAVEL INCIDENT & VIBRATION REMINDER STATES ───
   const [travelModalOpen, setTravelModalOpen] = useState(false);
@@ -369,37 +422,51 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
     );
   };
 
-  const handleCaptureTravelProof = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => {
+  const applyTravelWatermark = (dataUrl: string): Promise<string> => {
+    return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
         canvas.width = Math.min(img.width, 1024);
         canvas.height = Math.round((canvas.width / img.width) * img.height);
         const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-          ctx.fillRect(0, canvas.height - 44, canvas.width, 44);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = 'bold 12px sans-serif';
-          const witaNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA';
-          ctx.fillText(`🚨 KENDALA PERJALANAN FRP • ${user?.fullName || 'Petugas'} (${user?.nip || '-'})`, 10, canvas.height - 26);
-          ctx.font = '10px sans-serif';
-          ctx.fillText(`WAKTU: ${witaNow} • GPS: ${currentCoords ? `${currentCoords.lat.toFixed(5)}, ${currentCoords.lng.toFixed(5)}` : 'Terdeteksi'} (±${coordsAccuracy ? Math.round(coordsAccuracy) : 10}m)`, 10, canvas.height - 10);
-          setTravelProofPhoto(canvas.toDataURL('image/jpeg', 0.85));
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
         }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.fillRect(0, canvas.height - 44, canvas.width, 44);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px sans-serif';
+        const witaNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WITA';
+        ctx.fillText(`🚨 KENDALA PERJALANAN FRP • ${user?.fullName || 'Petugas'} (${user?.nip || '-'})`, 10, canvas.height - 26);
+        ctx.font = '10px sans-serif';
+        ctx.fillText(`WAKTU: ${witaNow} • GPS: ${currentCoords ? `${currentCoords.lat.toFixed(5)}, ${currentCoords.lng.toFixed(5)}` : 'Terdeteksi'} (±${coordsAccuracy ? Math.round(coordsAccuracy) : 10}m)`, 10, canvas.height - 10);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
-      img.src = evt.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+      img.onerror = () => reject(new Error('Gagal memuat foto bukti'));
+      img.src = dataUrl;
+    });
+  };
+
+  const handlePwaPhotoCaptured = async (dataUrl: string) => {
+    if (photoCaptureTarget === 'leave') {
+      setLeaveProofPhoto(dataUrl);
+    } else if (photoCaptureTarget === 'overtime') {
+      setOtProofPhoto(dataUrl);
+    } else if (photoCaptureTarget === 'travel') {
+      const stamped = await applyTravelWatermark(dataUrl);
+      setTravelProofPhoto(stamped);
+    }
   };
 
   const handleSubmitTravelIncident = async () => {
     if (!user?.id) return;
+    if (!travelProofPhoto) {
+      customNotify.error('Foto Bukti Wajib', 'Lampirkan foto bukti kendala di jalan sebelum mengirim laporan.');
+      return;
+    }
     setIsSubmittingTravel(true);
     try {
       const res = await fetch('/api/field-sentinel/travel-incident', {
@@ -430,8 +497,9 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
 
         customNotify.success(
           'Laporan Diterima',
-          `Dispensasi toleransi ${data.graceMinutes} menit telah diaktifkan otomatis. Notifikasi darurat diteruskan ke WhatsApp Pimpinan.`
+          `Dispensasi toleransi maksimal ${data.graceMinutes || TRAVEL_INCIDENT_MAX_GRACE_MINUTES} menit aktif. Dalam batas toleransi, Anda tidak dihitung terlambat. Notifikasi WhatsApp terkirim ke Korlap, K3, Admin, dan Superadmin.`
         );
+        await loadRealData();
         setTravelModalOpen(false);
         setTravelReason('');
         setTravelProofPhoto('');
@@ -2363,7 +2431,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       disciplineScore,
       disciplineGrade,
     };
-  }, [attendancesHistory, user, todayAttendance, userLeaves, userOvertimeList, userSchedules, currentMonthStr]);
+  }, [attendancesHistory, user, todayAttendance, userLeaves, userOvertimeList, userSchedules, currentMonthStr, liveLeaveBalance]);
 
   // ─── PENGENDALIAN OPERASIONAL PELABUHAN MACCINI BAJI (DUAL BUTTONS) ───
   const handleToggleVesselStatus = (target: 'docking' | 'idle') => {
@@ -3383,10 +3451,8 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       const baseRem = liveLeaveBalance?.remainingLeaveDays !== undefined
         ? Number(liveLeaveBalance.remainingLeaveDays)
         : Math.max(0, annualQ - usedQ);
-      const pendingAnnualDays = (userLeaves || [])
-        .filter((l) => l.status === 'pending' && ['annual_leave', 'cuti_tahunan', 'cuti'].includes(String(l.leaveType || '').toLowerCase()))
-        .reduce((sum, l) => sum + Number(l.totalDays || 1), 0);
-      const effRemaining = Math.max(0, baseRem - pendingAnnualDays);
+      // baseRem dari server sudah dikurangi cuti pending + approved, jangan kurangi pending dua kali
+      const effRemaining = Math.max(0, baseRem);
       if (effRemaining <= 0) {
         toast.error(`Pengajuan cuti otomatis ditolak: Kuota cuti tahunan Anda sudah HABIS (0 / ${annualQ} hari tersisa).`);
         return;
@@ -3473,20 +3539,6 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       toast.error('Gagal mengajukan lembur: ' + (err.message || 'Error'));
     } finally {
       setIsSubmittingOvertime(false);
-    }
-  };
-
-  // Photo File Upload Reader Helper dengan Kompresi Otomatis Canvas
-  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>, setter: (url: string) => void) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      toast.loading('Mengompresi gambar dokumen...', { id: 'compress-photo' });
-      const compressedUrl = await compressImageFile(file, 960, 960, 0.72);
-      setter(compressedUrl);
-      toast.success('Foto bukti dokumen siap dilampirkan', { id: 'compress-photo' });
-    } catch (err: any) {
-      toast.error('Gagal memproses gambar: ' + (err.message || 'Format tidak didukung'), { id: 'compress-photo' });
     }
   };
 
@@ -6069,17 +6121,14 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
                 {leaveProofPhoto && <span className="text-[10px] text-emerald-600 font-bold">✓ Terlampir</span>}
               </label>
               <div className="flex items-center gap-2">
-                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-200 transition-colors border border-slate-300 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPhotoCaptureTarget('leave')}
+                  className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-200 transition-colors border border-slate-300 dark:border-slate-700"
+                >
                   <Camera className="w-4 h-4 text-emerald-600" />
                   <span>Ambil Foto / Dokumen</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => handlePhotoFileChange(e, setLeaveProofPhoto)}
-                  />
-                </label>
+                </button>
                 {leaveProofPhoto && (
                   <Button
                     type="button"
@@ -6111,10 +6160,8 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
             const baseRem = liveLeaveBalance?.remainingLeaveDays !== undefined
               ? Number(liveLeaveBalance.remainingLeaveDays)
               : Math.max(0, annualQ - usedQ);
-            const pendingAnnualDays = (userLeaves || [])
-              .filter((l) => l.status === 'pending' && ['annual_leave', 'cuti_tahunan', 'cuti'].includes(String(l.leaveType || '').toLowerCase()))
-              .reduce((sum, l) => sum + Number(l.totalDays || 1), 0);
-            const effRemaining = Math.max(0, baseRem - pendingAnnualDays);
+            // baseRem dari server sudah dikurangi cuti pending + approved
+            const effRemaining = Math.max(0, baseRem);
             const sMs = leaveStartDate ? Date.UTC(Number(leaveStartDate.slice(0, 4)), Number(leaveStartDate.slice(5, 7)) - 1, Number(leaveStartDate.slice(8, 10))) : NaN;
             const eMs = leaveEndDate ? Date.UTC(Number(leaveEndDate.slice(0, 4)), Number(leaveEndDate.slice(5, 7)) - 1, Number(leaveEndDate.slice(8, 10))) : NaN;
             const reqDays = !isNaN(sMs) && !isNaN(eMs) && eMs >= sMs ? Math.round((eMs - sMs) / 86400000) + 1 : 0;
@@ -6371,17 +6418,14 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
                 {otProofPhoto && <span className="text-[10px] text-emerald-600 font-bold">✓ Terlampir</span>}
               </label>
               <div className="flex items-center gap-2">
-                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-200 transition-colors border border-slate-300 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPhotoCaptureTarget('overtime')}
+                  className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-200 transition-colors border border-slate-300 dark:border-slate-700"
+                >
                   <Camera className="w-4 h-4 text-blue-600" />
                   <span>Ambil Foto / Pilih File</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => handlePhotoFileChange(e, setOtProofPhoto)}
-                  />
-                </label>
+                </button>
                 {otProofPhoto && (
                   <Button
                     type="button"
@@ -6997,6 +7041,21 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
         }}
       />
 
+      {/* ─── KAMERA DALAM APLIKASI (MENCEGAH PWA RELOAD SAAT AMBIL FOTO) ─── */}
+      <HrmPwaPhotoCaptureModal
+        open={photoCaptureTarget !== null}
+        onOpenChange={(open) => { if (!open) setPhotoCaptureTarget(null); }}
+        title={
+          photoCaptureTarget === 'leave'
+            ? 'Foto Bukti Cuti / Izin'
+            : photoCaptureTarget === 'overtime'
+            ? 'Foto Bukti Lembur'
+            : 'Foto Bukti Kendala Jalan'
+        }
+        description="Kamera dibuka di dalam aplikasi agar layar tidak berpindah/relaas. Foto otomatis dikompresi."
+        onCapture={handlePwaPhotoCaptured}
+      />
+
       {/* ─── MODAL LAPOR KENDALA PERJALANAN (EMERGENCY ROADSIDE DISPENSATION) ─── */}
       <Dialog open={travelModalOpen} onOpenChange={setTravelModalOpen}>
         <DialogContent className="max-w-md p-4 sm:p-6 rounded-3xl bg-card border-border">
@@ -7008,7 +7067,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
               <span>Lapor Kendala Perjalanan Menuju Pos</span>
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Laporkan kejadian darurat di perjalanan (ban bocor, bensin habis, motor mogok). Sistem otomatis memberikan toleransi dispensasi keterlambatan tanpa sanksi.
+              Laporkan kendala di perjalanan (ban bocor, bensin habis, motor mogok). Sistem memberi toleransi maksimal {TRAVEL_INCIDENT_MAX_GRACE_MINUTES} menit dan tidak menghitung Anda terlambat dalam batas tersebut.
             </DialogDescription>
           </DialogHeader>
 
@@ -7018,11 +7077,11 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
               <label className="text-xs font-bold text-foreground">Jenis Kendala yang Dialami:</label>
               <div className="grid grid-cols-2 gap-2">
                 {[
-                  { id: 'ban_bocor', label: '🏍️ Ban Bocor / Kempes', grace: '45m' },
-                  { id: 'kehabisan_bensin', label: '⛽ Kehabisan Bensin', grace: '30m' },
-                  { id: 'motor_rusak', label: '🔧 Motor Mogok / Rusak', grace: '60m' },
-                  { id: 'kecelakaan_ringan', label: '🚑 Kecelakaan Ringan', grace: '60m' },
-                  { id: 'cuaca_ekstrem', label: '🌧️ Cuaca Ekstrem / Banjir', grace: '60m' },
+                  { id: 'ban_bocor', label: '🏍️ Ban Bocor / Kempes', grace: `maks ${TRAVEL_INCIDENT_MAX_GRACE_MINUTES}m` },
+                  { id: 'kehabisan_bensin', label: '⛽ Kehabisan Bensin', grace: `maks ${TRAVEL_INCIDENT_MAX_GRACE_MINUTES}m` },
+                  { id: 'motor_rusak', label: '🔧 Motor Mogok / Rusak', grace: `maks ${TRAVEL_INCIDENT_MAX_GRACE_MINUTES}m` },
+                  { id: 'kecelakaan_ringan', label: '🚑 Kecelakaan Ringan', grace: `maks ${TRAVEL_INCIDENT_MAX_GRACE_MINUTES}m` },
+                  { id: 'cuaca_ekstrem', label: '🌧️ Cuaca Ekstrem / Banjir', grace: `maks ${TRAVEL_INCIDENT_MAX_GRACE_MINUTES}m` },
                 ].map((item) => (
                   <button
                     key={item.id}
@@ -7035,7 +7094,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
                     }`}
                   >
                     <p className="text-xs truncate">{item.label}</p>
-                    <span className="text-[10px] opacity-80">Toleransi +{item.grace}</span>
+                    <span className="text-[10px] opacity-80">Toleransi {item.grace}</span>
                   </button>
                 ))}
               </div>
@@ -7044,7 +7103,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
 
             {/* Foto Bukti Kejadian (Camera / File) */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-foreground">Foto Bukti Kendala (Watermark Otomatis):</label>
+              <label className="text-xs font-bold text-foreground">Foto Bukti Kendala (Wajib, Watermark Otomatis):</label>
               {travelProofPhoto ? (
                 <div className="relative rounded-2xl overflow-hidden border border-border">
                   <img src={travelProofPhoto} alt="Bukti Kendala" className="w-full h-36 object-cover" />
@@ -7057,18 +7116,15 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
                   </button>
                 </div>
               ) : (
-                <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-border hover:border-primary/50 cursor-pointer bg-muted/20">
+                <button
+                  type="button"
+                  onClick={() => setPhotoCaptureTarget('travel')}
+                  className="w-full flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-border hover:border-primary/50 cursor-pointer bg-muted/20"
+                >
                   <Camera className="w-6 h-6 text-primary mb-1" />
                   <span className="text-xs font-semibold text-foreground">Ambil Foto Bukti Kamera</span>
-                  <span className="text-[10px] text-muted-foreground">Otomatis dibubuhi watermark GPS & WITA</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    onChange={handleCaptureTravelProof}
-                    className="hidden"
-                  />
-                </label>
+                  <span className="text-[10px] text-muted-foreground">Kamera dalam aplikasi, otomatis watermark GPS & WITA</span>
+                </button>
               )}
             </div>
 
@@ -7100,7 +7156,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
             <Button
               size="sm"
               onClick={handleSubmitTravelIncident}
-              disabled={isSubmittingTravel}
+              disabled={isSubmittingTravel || !travelProofPhoto}
               className="rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 text-white font-bold text-xs"
             >
               {isSubmittingTravel ? 'Mengirim...' : 'Kirim Laporan Darurat'}

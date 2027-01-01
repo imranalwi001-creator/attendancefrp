@@ -847,35 +847,21 @@ function calculateFwpOvertimeServer(baseSalary, rawHours, isDayShift, overrideRa
         }
       } else if (isMatchingOrIchtiar) {
         // ── 1. MATCHING & ICHTIAR ──────────────────────────────────────────
+        // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+        const breakDed = h > 1 ? 1 : 0;
+        totalBreakDeductionHours += breakDed;
+        const eff = Math.max(0, h - breakDed);
         if (isDayOff) {
-          // Hari OFF: Dipotong 1 jam istirahat jika > 1 jam, langsung pengali 2.0x
-          const breakDed = h > 1 ? 1 : 0;
-          totalBreakDeductionHours += breakDed;
-          paidHours += Math.max(0, h - breakDed) * 2.0;
+          paidHours += eff * 2.0;
         } else {
-          // Hari Kerja:
-          // - Jika <= 6 jam (termasuk < 4 jam): TIDAK DIPOTONG ISTIRAHAT
-          // - Jika > 6 jam: DIPOTONG ISTIRAHAT 1 JAM
-          // - Pengali: 1 jam pertama 1.5x, sisanya 2.0x
-          const breakDed = h > 6 ? 1 : 0;
-          totalBreakDeductionHours += breakDed;
-          const eff = Math.max(0, h - breakDed);
           const h1 = Math.min(1, eff);
           const h2 = Math.max(0, eff - 1);
           paidHours += (h1 * 1.5) + (h2 * 2.0);
         }
       } else if (isTimbanganOrSegel) {
         // ── 2. TIMBANGAN & SEGEL ───────────────────────────────────────────
-        if (isDayOff) {
-          // Lembur mengganti cuti/izin di hari OFF: TANPA POTONGAN ISTIRAHAT, langsung 2.0x
-          paidHours += h * 2.0;
-        } else {
-          // Hari Kerja (lembur < 5 jam maupun mengganti cuti/izin di hari kerja):
-          // TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, sisanya 2.0x
-          const h1 = Math.min(1, h);
-          const h2 = Math.max(0, h - 1);
-          paidHours += (h1 * 1.5) + (h2 * 2.0);
-        }
+        // TANPA POTONGAN ISTIRAHAT. Langsung 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+        paidHours += h < 5 ? h * 1.5 : h * 2.0;
       } else if (isDayOff) {
         // ── 3. SHIPMENT UMUM LAINNYA ───────────────────────────────────────
         const breakDed = h > 1 ? 1 : 0;
@@ -1672,6 +1658,7 @@ async function buildTimesheetAttendanceSummary(pool, monthKey) {
 
 export {
   classifyFrpGroup,
+  getLeavePeriodStart,
   isOfficialFrpEmployee,
   recalculateUserLeaveUsedDays,
   seedOfficialLeaveBaselines,

@@ -976,19 +976,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
               ot2r = o;
             } else if (isMatchingOrIchtiar) {
               // ── 1. MATCHING & ICHTIAR ──────────────────────────────────────────
+              // Selalu dipotong istirahat 1 jam.
+              const breakDed = rawHours > 1 ? 1 : 0;
+              const eff = Math.max(0, rawHours - breakDed);
               if (isDayOff) {
-                // Hari OFF: Dipotong 1 jam istirahat (jika > 1 jam), seluruh jam efektif pengali 2.0x Libur (m2r)
-                const breakDed = rawHours > 1 ? 1 : 0;
-                const eff = Math.max(0, rawHours - breakDed);
+                // Hari OFF: seluruh jam efektif pengali 2.0x Libur (m2r)
                 h2r += eff;
                 ot2r = o;
               } else {
-                // Hari Kerja:
-                // - Jika <= 6 jam (termasuk < 4 jam): TIDAK DIPOTONG ISTIRAHAT
-                // - Jika > 6 jam: DIPOTONG ISTIRAHAT 1 JAM
-                // - Tetap menggunakan pengali 1.5x di 1 jam pertama, sisanya 2.0x Reguler (m2w)
-                const breakDed = rawHours > 6 ? 1 : 0;
-                const eff = Math.max(0, rawHours - breakDed);
+                // Hari Kerja: pengali 1.5x di 1 jam pertama, sisanya 2.0x Reguler (m2w)
                 const p15 = Math.min(1, eff);
                 const p2w = Math.max(0, eff - 1);
                 h15 += p15;
@@ -998,18 +994,15 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
               }
             } else if (isTimbanganOrSegel) {
               // ── 2. TIMBANGAN & SEGEL ─────────────────────────────────────────
-              if (isDayOff) {
-                // Lembur mengganti cuti/izin di hari OFF: TANPA POTONGAN ISTIRAHAT, langsung pengali 2.0x Libur (m2r)
+              // TANPA POTONGAN ISTIRAHAT. Langsung pengali 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+              if (rawHours < 5) {
+                h15 += rawHours;
+                if (!ot15) ot15 = o;
+              } else if (isDayOff) {
                 h2r += rawHours;
                 ot2r = o;
               } else {
-                // Hari Kerja (lembur < 5 jam maupun mengganti cuti/izin di hari kerja):
-                // TANPA POTONGAN ISTIRAHAT, pengali 1.5x di 1 jam pertama, sisanya 2.0x Reguler (m2w)
-                const p15 = Math.min(1, rawHours);
-                const p2w = Math.max(0, rawHours - 1);
-                h15 += p15;
-                if (!ot15) ot15 = o;
-                h2w += p2w;
+                h2w += rawHours;
                 if (!ot2w) ot2w = o;
               }
             } else {
@@ -1185,11 +1178,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
       const mult = Number(editTarget.multiplier) || 2.0;
 
       // Division Rules Sesuai Kebijakan Direksi & Operasional PT FRP:
-      // 1. Matching & Ichtiar:
-      //    • Hari Kerja: Jika duration <= 6 jam (termasuk < 4 jam) TIDAK DIPOTONG ISTIRAHAT; jika > 6 jam dipotong 1 jam istirahat.
-      //    • Hari OFF: Dipotong 1 jam istirahat (jika duration > 1 jam).
-      // 2. Timbangan & Segel:
-      //    • Hari Kerja & Hari OFF (lembur < 5 jam maupun mengganti cuti/izin): TANPA POTONGAN ISTIRAHAT (0 jam).
+      // 1. Matching & Ichtiar: SELALU dipotong istirahat 1 jam (hari kerja maupun hari OFF).
+      // 2. Timbangan & Segel: TANPA POTONGAN ISTIRAHAT. < 5 jam pengali 1.5x, >= 5 jam pengali 2.0x.
       // 3. Divisi Shipment Lainnya:
       //    • Hari OFF: Dipotong 1 jam istirahat (jika duration > 1 jam).
       //    • Hari Kerja: Dipotong 1 jam istirahat hanya jika duration > 6 jam.
@@ -1205,11 +1195,8 @@ export const HrmSplMultiplierMatrixModal: React.FC<HrmSplMultiplierMatrixModalPr
         // Rumah Tangga: Jam lembur sudah netto (dipotong istirahat), tanpa pemotongan ulang
         effectiveHours = duration;
       } else if (isMatchingOrIchtiar) {
-        if (input.isHoliday || editTarget.rowKey === 'm2r') {
-          effectiveHours = duration > 1 ? Math.max(0, duration - 1) : duration;
-        } else {
-          effectiveHours = duration > 6 ? Math.max(0, duration - 1) : duration;
-        }
+        // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+        effectiveHours = duration > 1 ? Math.max(0, duration - 1) : duration;
       } else if (isTimbanganOrSegel) {
         // Timbangan & Segel: TANPA POTONGAN ISTIRAHAT
         effectiveHours = duration;

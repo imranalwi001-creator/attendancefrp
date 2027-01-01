@@ -695,19 +695,13 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
           realHours += rawDur;
         } else if (isMatchingOrIchtiar) {
           // ── 1. MATCHING & ICHTIAR ───────────────────────────────────────────
+          // Selalu dipotong istirahat 1 jam.
+          const breakDed = rawDur > 1 ? 1 : 0;
+          effectiveHours = Math.max(0, rawDur - breakDed);
           if (isDayOff) {
-            // Hari OFF: dipotong 1 jam istirahat jika > 1 jam, langsung pengali 2.0x
-            const breakDed = rawDur > 1 ? 1 : 0;
-            effectiveHours = Math.max(0, rawDur - breakDed);
             empPaid = effectiveHours * 2.0;
             realHours += rawDur;
           } else {
-            // Hari Kerja:
-            // - Jika <= 6 jam (termasuk < 4 jam): TIDAK DIPOTONG ISTIRAHAT
-            // - Jika > 6 jam: DIPOTONG ISTIRAHAT 1 JAM
-            // - Pengali: 1 jam pertama 1.5x, sisanya 2.0x
-            const breakDed = rawDur > 6 ? 1 : 0;
-            effectiveHours = Math.max(0, rawDur - breakDed);
             const h1 = Math.min(1, effectiveHours);
             const h2 = Math.max(0, effectiveHours - 1);
             empPaid = (h1 * 1.5) + (h2 * 2.0);
@@ -715,20 +709,10 @@ export const HrmTimeSheetPdfModal: React.FC<HrmTimeSheetPdfModalProps> = ({
           }
         } else if (isTimbanganOrSegel) {
           // ── 2. TIMBANGAN & SEGEL ────────────────────────────────────────────
-          if (isDayOff) {
-            // Lembur mengganti cuti/izin di hari OFF: TANPA POTONGAN ISTIRAHAT, langsung 2.0x
-            effectiveHours = rawDur;
-            empPaid = effectiveHours * 2.0;
-            realHours += rawDur;
-          } else {
-            // Hari Kerja (lembur < 5 jam maupun mengganti cuti/izin di hari kerja):
-            // TANPA POTONGAN ISTIRAHAT, 1 jam pertama 1.5x, sisanya 2.0x
-            effectiveHours = rawDur;
-            const h1 = Math.min(1, rawDur);
-            const h2 = Math.max(0, rawDur - 1);
-            empPaid = (h1 * 1.5) + (h2 * 2.0);
-            realHours += rawDur;
-          }
+          // TANPA POTONGAN ISTIRAHAT. Langsung 2.0x, kecuali lembur < 5 jam pakai 1.5x.
+          effectiveHours = rawDur;
+          empPaid = rawDur < 5 ? rawDur * 1.5 : rawDur * 2.0;
+          realHours += rawDur;
         } else if (isDayOff) {
           // ── 3. SHIPMENT UMUM LAINNYA ────────────────────────────────────────
           const breakDed = rawDur > 1 ? 1 : 0;

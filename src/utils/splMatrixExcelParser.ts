@@ -152,9 +152,8 @@ function computeEffectiveHours(emp: UserProfile, duration: number, isHolidayOrRe
     return duration;
   }
   if (isMatchingOrIchtiar) {
-    return isHolidayOrRelief
-      ? duration > 1 ? Math.max(0, duration - 1) : duration
-      : duration > 6 ? Math.max(0, duration - 1) : duration;
+    // Matching & Ichtiar: selalu dipotong istirahat 1 jam
+    return duration > 1 ? Math.max(0, duration - 1) : duration;
   }
   return isHolidayOrRelief
     ? duration > 1 ? Math.max(0, duration - 1) : duration

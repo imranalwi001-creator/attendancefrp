@@ -4,7 +4,7 @@ import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { hrmService } from '@/services/hrmService';
 import { api } from '@/services/apiClient';
 import { LeaveRequest, LeaveType, OvertimeRecord, getEmployeeCategoryGroup, getEmployeeCategoryLabel } from '@/types/hrm';
-import { getPreviousYearMonth } from '@/lib/frpPayrollCalculations';
+import { getPreviousYearMonth, getNextYearMonth } from '@/lib/frpPayrollCalculations';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import {
@@ -83,24 +83,29 @@ export const HrmLeavePage: React.FC = () => {
     const [y, m] = pastMonthStr.split('-').map(Number);
     return new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
   }, [pastMonthStr]);
+  const nextMonthStr = React.useMemo(() => getNextYearMonth(curMonthStr), [curMonthStr]);
+  const nextMonthLabel = React.useMemo(() => {
+    const [y, m] = nextMonthStr.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+  }, [nextMonthStr]);
 
-  const [periodFilter, setPeriodFilter] = useState<'current' | 'previous' | 'all'>('current');
+  const [periodFilter, setPeriodFilter] = useState<'current' | 'previous' | 'next' | 'all'>('all');
   const [groupFilter, setGroupFilter] = useState<'all' | 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Helper filter periode
-  const matchLeavePeriod = (l: LeaveRequest, period: 'current' | 'previous' | 'all') => {
+  const matchLeavePeriod = (l: LeaveRequest, period: 'current' | 'previous' | 'next' | 'all') => {
     if (period === 'all') return true;
     const sStr = String(l.startDate || l.createdAt || '');
     const eStr = String(l.endDate || sStr);
-    const targetYm = period === 'current' ? curMonthStr : pastMonthStr;
+    const targetYm = period === 'current' ? curMonthStr : period === 'previous' ? pastMonthStr : nextMonthStr;
     return sStr.startsWith(targetYm) || eStr.startsWith(targetYm);
   };
 
-  const matchOtPeriod = (o: OvertimeRecord, period: 'current' | 'previous' | 'all') => {
+  const matchOtPeriod = (o: OvertimeRecord, period: 'current' | 'previous' | 'next' | 'all') => {
     if (period === 'all') return true;
     const dStr = String(o.date || o.createdAt || '');
-    const targetYm = period === 'current' ? curMonthStr : pastMonthStr;
+    const targetYm = period === 'current' ? curMonthStr : period === 'previous' ? pastMonthStr : nextMonthStr;
     return dStr.startsWith(targetYm);
   };
 
@@ -108,7 +113,7 @@ export const HrmLeavePage: React.FC = () => {
 
   const periodScopedLeaves = React.useMemo(() => {
     return targetLeavesList.filter((l) => matchLeavePeriod(l, periodFilter));
-  }, [targetLeavesList, periodFilter, curMonthStr, pastMonthStr]);
+  }, [targetLeavesList, periodFilter, curMonthStr, pastMonthStr, nextMonthStr]);
 
   const leaveGroupCounts = React.useMemo(() => {
     return {
@@ -141,7 +146,7 @@ export const HrmLeavePage: React.FC = () => {
 
   const periodScopedOvertimes = React.useMemo(() => {
     return targetOtList.filter((o) => matchOtPeriod(o, periodFilter));
-  }, [targetOtList, periodFilter, curMonthStr, pastMonthStr]);
+  }, [targetOtList, periodFilter, curMonthStr, pastMonthStr, nextMonthStr]);
 
   const otGroupCounts = React.useMemo(() => {
     return {
@@ -571,15 +576,13 @@ export const HrmLeavePage: React.FC = () => {
     }
   };
 
-  // Kuota cuti tahunan resmi karyawan (12 hari untuk reguler/wisma atau 9 hari untuk shipment)
+  // Kuota cuti tahunan resmi karyawan (12 hari untuk semua kelompok resmi)
   // Catatan: Plafon diskresi darurat kedukaan 2 hari hanya diakses via otoritas admin
   const annualQuota = liveBalance?.annualLeaveQuota ?? user?.annualLeaveQuota ?? 12;
   const usedLeaveDays = liveBalance?.usedLeaveDays ?? user?.usedLeaveDays ?? 0;
   const remainingLeave = liveBalance?.remainingLeaveDays ?? Math.max(0, annualQuota - usedLeaveDays);
-  const pendingAnnualDays = leaves
-    .filter((l) => l.status === 'pending' && ['cuti_tahunan', 'annual_leave', 'cuti'].includes(String(l.leaveType || '').toLowerCase()))
-    .reduce((sum, l) => sum + Number(l.totalDays || 1), 0);
-  const effectiveRemainingLeave = Math.max(0, remainingLeave - pendingAnnualDays);
+  // remainingLeave dari server sudah dikurangi cuti pending + approved, jangan kurangi pending dua kali
+  const effectiveRemainingLeave = Math.max(0, remainingLeave);
   const requestedLeaveDays = (() => {
     if (!startDate || !endDate) return 1;
     const s = new Date(`${startDate}T00:00:00Z`).getTime();
@@ -827,6 +830,18 @@ export const HrmLeavePage: React.FC = () => {
                 >
                   <CalendarDays className="w-3 h-3" />
                   <span>Bulan Berjalan ({curMonthLabel})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPeriodFilter('next')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 border',
+                    periodFilter === 'next'
+                      ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                      : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted/50'
+                  )}
+                >
+                  <span>Bulan Berikutnya ({nextMonthLabel})</span>
                 </button>
                 <button
                   type="button"
@@ -1163,6 +1178,18 @@ export const HrmLeavePage: React.FC = () => {
                 >
                   <CalendarDays className="w-3 h-3" />
                   <span>Bulan Berjalan ({curMonthLabel})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPeriodFilter('next')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 border',
+                    periodFilter === 'next'
+                      ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                      : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted/50'
+                  )}
+                >
+                  <span>Bulan Berikutnya ({nextMonthLabel})</span>
                 </button>
                 <button
                   type="button"

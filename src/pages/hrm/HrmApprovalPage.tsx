@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useHrmAuth } from '@/contexts/HrmAuthContext';
 import { hrmService, getTodayDateStr } from '@/services/hrmService';
 import { LeaveRequest, OvertimeRecord, OvertimeStatus, OvertimePaymentStatus, UserProfile, ShiftSwapRecord, SmartSubstituteCandidate, SmartReliefDailySlot, isLeadershipSpecialFieldOfficer, getEmployeeCategoryGroup, getEmployeeCategoryLabel } from '@/types/hrm';
-import { formatYearMonthId, getPreviousYearMonth } from '@/lib/frpPayrollCalculations';
+import { formatYearMonthId, getPreviousYearMonth, getNextYearMonth } from '@/lib/frpPayrollCalculations';
 import {
   FileCheck2,
   CheckCircle2,
@@ -163,13 +163,15 @@ export const HrmApprovalPage: React.FC = () => {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>('pending');
   const [searchQuery, setSearchQuery] = useState('');
-  const [periodFilter, setPeriodFilter] = useState<'current' | 'previous' | 'all'>('current');
+  const [periodFilter, setPeriodFilter] = useState<'current' | 'previous' | 'next' | 'all'>('all');
   const [groupFilter, setGroupFilter] = useState<'all' | 'SHIPMENT' | 'RUMAH TANGGA' | 'KARYAWAN TETAP'>('all');
 
   const curMonthStr = useMemo(() => new Date().toISOString().slice(0, 7), []);
   const pastMonthStr = useMemo(() => getPreviousYearMonth(curMonthStr), [curMonthStr]);
   const curMonthLabel = useMemo(() => formatYearMonthId(curMonthStr), [curMonthStr]);
   const pastMonthLabel = useMemo(() => formatYearMonthId(pastMonthStr), [pastMonthStr]);
+  const nextMonthStr = useMemo(() => getNextYearMonth(curMonthStr), [curMonthStr]);
+  const nextMonthLabel = useMemo(() => formatYearMonthId(nextMonthStr), [nextMonthStr]);
 
   // Auto-focus and open targeted request when navigated from notifications
   useEffect(() => {
@@ -806,24 +808,24 @@ export const HrmApprovalPage: React.FC = () => {
   const targetHighlightId = searchParams.get('id');
 
   // Helper filter periode
-  const matchLeavePeriod = (l: LeaveRequest, period: 'current' | 'previous' | 'all') => {
+  const matchLeavePeriod = (l: LeaveRequest, period: 'current' | 'previous' | 'next' | 'all') => {
     if (period === 'all') return true;
     const sStr = String(l.startDate || l.createdAt || '');
     const eStr = String(l.endDate || sStr);
-    const targetYm = period === 'current' ? curMonthStr : pastMonthStr;
+    const targetYm = period === 'current' ? curMonthStr : period === 'previous' ? pastMonthStr : nextMonthStr;
     return sStr.startsWith(targetYm) || eStr.startsWith(targetYm);
   };
 
-  const matchOtPeriod = (o: OvertimeRecord, period: 'current' | 'previous' | 'all') => {
+  const matchOtPeriod = (o: OvertimeRecord, period: 'current' | 'previous' | 'next' | 'all') => {
     if (period === 'all') return true;
     const dStr = String(o.date || o.createdAt || '');
-    const targetYm = period === 'current' ? curMonthStr : pastMonthStr;
+    const targetYm = period === 'current' ? curMonthStr : period === 'previous' ? pastMonthStr : nextMonthStr;
     return dStr.startsWith(targetYm);
   };
 
   const activeScopedLeaves = useMemo(() => {
     return leaves.filter((l) => matchLeavePeriod(l, periodFilter));
-  }, [leaves, periodFilter, curMonthStr, pastMonthStr]);
+  }, [leaves, periodFilter, curMonthStr, pastMonthStr, nextMonthStr]);
 
   const leaveGroupCounts = useMemo(() => {
     return {
@@ -836,7 +838,7 @@ export const HrmApprovalPage: React.FC = () => {
 
   const activeScopedOvertime = useMemo(() => {
     return overtimeList.filter((o) => matchOtPeriod(o, periodFilter));
-  }, [overtimeList, periodFilter, curMonthStr, pastMonthStr]);
+  }, [overtimeList, periodFilter, curMonthStr, pastMonthStr, nextMonthStr]);
 
   const otGroupCounts = useMemo(() => {
     return {
@@ -1135,6 +1137,18 @@ export const HrmApprovalPage: React.FC = () => {
               >
                 <CalendarDays className="w-3 h-3" />
                 <span>Bulan Berjalan ({curMonthLabel})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodFilter('next')}
+                className={cn(
+                  'px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 border',
+                  periodFilter === 'next'
+                    ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                    : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted/50'
+                )}
+              >
+                <span>Bulan Berikutnya ({nextMonthLabel})</span>
               </button>
               <button
                 type="button"
