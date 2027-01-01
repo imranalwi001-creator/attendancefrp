@@ -19625,6 +19625,127 @@ async function runAutoMarkMangkirAttendance(targetDateStr = null) {
   }
 }
 
+// ─── NOTIFIKASI LUPA CEKLOK MASUK/PULANG (WA + IN-APP, 2x) ─────────────────
+async function runClockReminderJob() {
+  try {
+    const nowWitaDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Makassar' });
+    const todayWitaDate = nowWitaDate;
+    const timeParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Makassar', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+    let witaH = 0, witaM = 0;
+    for (const p of timeParts) {
+      if (p.type === 'hour') witaH = parseInt(p.value, 10) % 24;
+      if (p.type === 'minute') witaM = parseInt(p.value, 10);
+    }
+    const nowMin = witaH * 60 + witaM;
+
+    // Hari libur nasional: skip
+    const hol = await pool.query('SELECT 1 FROM hrm_national_holidays WHERE holiday_date = $1 LIMIT 1', [nowWitaDate]);
+    if (hol.rows.length > 0) return;
+
+    const usersRes = await pool.query(`
+      SELECT p.id, p.full_name, p.nip, p.phone, p.shift_id,
+             s.code as shift_code, s.name as shift_name, s.start_time as shift_start, s.end_time as shift_end, s.is_cross_day
+      FROM hrm_profiles p
+      LEFT JOIN hrm_shifts s ON p.shift_id = s.id
+      WHERE p.is_active = true
+        AND UPPER(REPLACE(REPLACE(p.nip, ' ', ''), '.', '')) LIKE 'FR%'
+        AND (p.face_embedding IS NOT NULL OR p.face_descriptor IS NOT NULL)
+    `);
+
+    for (const emp of usersRes.rows) {
+      // cek jadwal roster hari ini
+      const schedRes = await pool.query(
+        'SELECT shift_id, shift_code, shift_name, start_time, end_time, is_off, is_night_shift FROM hrm_employee_schedules WHERE user_id = $1 AND schedule_date = $2 LIMIT 1',
+        [emp.id, nowWitaDate]
+      );
+      const sched = schedRes.rows[0] || null;
+      if (!sched || sched.is_off === true) continue;
+
+      const startT = (sched.start_time || emp.shift_start || '07:30').slice(0, 5);
+      const endT = (sched.end_time || emp.shift_end || '16:30').slice(0, 5);
+      const isCross = Boolean(sched.is_night_shift || emp.is_cross_day);
+      const [sh, sm] = startT.split(':').map(Number);
+      const [eh, em] = endT.split(':').map(Number);
+      const startMin = (sh || 0) * 60 + (sm || 0);
+      const endMin = (eh || 0) * 60 + (em || 0);
+
+      // cek cuti/izin approved hari ini
+      const leaveRes = await pool.query(
+        'SELECT 1 FROM hrm_leave_requests WHERE user_id = $1 AND $2::date >= start_date AND $2::date <= end_date AND status = \'approved\' LIMIT 1',
+        [emp.id, nowWitaDate]
+      );
+      if (leaveRes.rows.length > 0) continue;
+
+      // cek presensi hari ini
+      const attRes = await pool.query(
+        'SELECT id, clock_in, clock_out FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2 LIMIT 1',
+        [emp.id, nowWitaDate]
+      );
+      const att = attRes.rows[0] || null;
+
+      // --- Kasus 1: belum ceklok masuk ---
+      if (!att || !att.clock_in) {
+        // hanya setelah jam mulai + 15 menit
+        if (nowMin >= startMin + 15) {
+          // attempt 1
+          const r1 = await pool.query(
+            'INSERT INTO hrm_clock_reminder_log (user_id, reminder_date, reminder_type, attempt, channel) VALUES ($1,$2,$3,1,$4) ON CONFLICT DO NOTHING',
+            [emp.id, nowWitaDate, 'clock_in', 'wa']
+          );
+          if (r1.rowCount > 0) {
+            await sendWhatsAppAlert({ phone: emp.phone, message: `Halo ${emp.full_name}, Anda belum melakukan ceklok MASUK hari ini (shift ${startT}). Segera lakukan presensi di aplikasi HRM.` });
+            await pool.query('INSERT INTO hrm_notifications (user_id, title, message, type, link) VALUES ($1,$2,$3,$4,$5)',
+              [emp.id, 'Lupa Ceklok Masuk', `Anda belum ceklok masuk hari ini (shift ${startT}).`, 'warning', '/pwa-attendance']);
+          }
+          // attempt 2 setelah +45 menit
+          if (nowMin >= startMin + 45) {
+            const r2 = await pool.query(
+              'INSERT INTO hrm_clock_reminder_log (user_id, reminder_date, reminder_type, attempt, channel) VALUES ($1,$2,$3,2,$4) ON CONFLICT DO NOTHING',
+              [emp.id, nowWitaDate, 'clock_in', 'wa']
+            );
+            if (r2.rowCount > 0) {
+              await sendWhatsAppAlert({ phone: emp.phone, message: `Pengingat ke-2: ${emp.full_name}, Anda BELUM ceklok MASUK hari ini. Segera presensi di aplikasi HRM.` });
+              await pool.query('INSERT INTO hrm_notifications (user_id, title, message, type, link) VALUES ($1,$2,$3,$4,$5)',
+                [emp.id, 'Pengingat Ceklok Masuk (2)', `Pengingat ke-2: Anda belum ceklok masuk hari ini.`, 'warning', '/pwa-attendance']);
+            }
+          }
+        }
+        continue;
+      }
+
+      // --- Kasus 2: sudah masuk, belum pulang ---
+      if (att.clock_in && !att.clock_out) {
+        // untuk shift cross-day, jam pulang besok; skip hari ini
+        if (isCross) continue;
+        if (nowMin >= endMin + 15) {
+          const r1 = await pool.query(
+            'INSERT INTO hrm_clock_reminder_log (user_id, reminder_date, reminder_type, attempt, channel) VALUES ($1,$2,$3,1,$4) ON CONFLICT DO NOTHING',
+            [emp.id, nowWitaDate, 'clock_out', 'wa']
+          );
+          if (r1.rowCount > 0) {
+            await sendWhatsAppAlert({ phone: emp.phone, message: `Halo ${emp.full_name}, Anda belum melakukan ceklok PULANG hari ini (shift selesai ${endT}). Segera lakukan presensi.` });
+            await pool.query('INSERT INTO hrm_notifications (user_id, title, message, type, link) VALUES ($1,$2,$3,$4,$5)',
+              [emp.id, 'Lupa Ceklok Pulang', `Anda belum ceklok pulang hari ini (shift selesai ${endT}).`, 'warning', '/pwa-attendance']);
+          }
+          if (nowMin >= endMin + 45) {
+            const r2 = await pool.query(
+              'INSERT INTO hrm_clock_reminder_log (user_id, reminder_date, reminder_type, attempt, channel) VALUES ($1,$2,$3,2,$4) ON CONFLICT DO NOTHING',
+              [emp.id, nowWitaDate, 'clock_out', 'wa']
+            );
+            if (r2.rowCount > 0) {
+              await sendWhatsAppAlert({ phone: emp.phone, message: `Pengingat ke-2: ${emp.full_name}, Anda BELUM ceklok PULANG hari ini.` });
+              await pool.query('INSERT INTO hrm_notifications (user_id, title, message, type, link) VALUES ($1,$2,$3,$4,$5)',
+                [emp.id, 'Pengingat Ceklok Pulang (2)', `Pengingat ke-2: Anda belum ceklok pulang hari ini.`, 'warning', '/pwa-attendance']);
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[runClockReminderJob Error]:', err.message);
+  }
+}
+
 // Auto-tutup tahun: tandai periode Desember 2026 sebagai PAID otomatis setelah Shift III tanggal 31 Desember 2026 berakhir (07:30 WITA 1 Januari 2027).
 async function runYearEndAutoClose() {
   try {
@@ -20757,6 +20878,10 @@ async function start() {
     setInterval(() => runAutoMarkMangkirAttendance().catch(() => {}), 30 * 60 * 1000);
     // Jalankan satu kali saat startup
     runAutoMarkMangkirAttendance().catch(() => {});
+
+    // Jalankan pengingat lupa ceklok masuk/pulang setiap 15 menit
+    setInterval(() => runClockReminderJob().catch(() => {}), 15 * 60 * 1000);
+    runClockReminderJob().catch(() => {});
 
     // Jalankan auto-tutup tahun setelah Shift III 31 Des 2026 berakhir, cek tiap 5 menit
     setInterval(() => runYearEndAutoClose().catch(() => {}), 5 * 60 * 1000);

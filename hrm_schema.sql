@@ -316,6 +316,17 @@ CREATE TABLE IF NOT EXISTS hrm_notifications (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS hrm_clock_reminder_log (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES hrm_profiles(id) ON DELETE CASCADE,
+    reminder_date DATE NOT NULL,
+    reminder_type VARCHAR(20) NOT NULL,
+    attempt INT NOT NULL DEFAULT 1,
+    channel VARCHAR(20) NOT NULL,
+    sent_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE (user_id, reminder_date, reminder_type, attempt, channel)
+);
+
 -- ==============================================================================
 -- INITIAL SEED DATA (DATA AWAL SISTEM)
 -- ==============================================================================
