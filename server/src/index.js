@@ -2146,8 +2146,7 @@ app.post('/api/attendances/clock-in', async (req, res) => {
       hasDailySchedule &&
       userProfile &&
       explicitReqShiftId &&
-      explicitReqShiftId === userProfile.shift_id &&
-      (!req.body.shiftName || String(req.body.shiftName).trim().toLowerCase() === String(activeShiftName || '').trim().toLowerCase())
+      explicitReqShiftId === userProfile.shift_id
     );
     const effectiveExplicitShiftId = isStaleProfileShiftFallback ? null : explicitReqShiftId;
     if (((!hasDailySchedule && !activeShiftId) || (effectiveExplicitShiftId && effectiveExplicitShiftId !== activeShiftId)) && userProfile) {
