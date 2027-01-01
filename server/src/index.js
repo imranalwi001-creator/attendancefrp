@@ -2140,9 +2140,32 @@ app.post('/api/attendances/clock-in', async (req, res) => {
       }
     }
 
+    // ─── OTORITAS JADWAL HARIAN: shift dari klien (profil/default lokal yang basi) TIDAK BOLEH
+    // menimpa roster harian. Override hanya sah untuk sesi ke-2 (sudah clock-out hari ini),
+    // SPKL lembur approved, pengganti/relief, atau tukar shift approved.
+    let allowRequestedShiftOverride = true;
+    if (hasDailySchedule && !isEmployeeOffToday && validUserId && date) {
+      try {
+        const overrideRes = await pool.query(
+          `SELECT 1 FROM hrm_attendances WHERE user_id = $1 AND attendance_date = $2::date AND clock_out IS NOT NULL
+           UNION ALL SELECT 1 FROM hrm_overtime_records WHERE user_id = $1 AND date = $2::date AND status = 'approved'
+           UNION ALL SELECT 1 FROM hrm_shift_substitutions WHERE (relief_user_id = $1 OR original_user_id = $1) AND duty_date = $2::date AND status = 'approved'
+           UNION ALL SELECT 1 FROM hrm_leave_daily_substitutes WHERE substitute_id = $1 AND duty_date = $2::date
+           UNION ALL SELECT 1 FROM hrm_shift_swaps WHERE (substitute_id = $1 OR requester_id = $1) AND swap_date = $2::date AND status = 'approved'
+           LIMIT 1`,
+          [validUserId, date]
+        );
+        allowRequestedShiftOverride = overrideRes.rows.length > 0;
+      } catch (overrideErr) {
+        console.warn('[ClockIn] Schedule authority override check warn:', overrideErr.message);
+        allowRequestedShiftOverride = true;
+      }
+    }
+    const ignoreRequestedShift = Boolean(hasDailySchedule && !isEmployeeOffToday && !allowRequestedShiftOverride);
+
     // Prioritas 2: Jika tidak ada jadwal roster harian spesifik, ATAU jika frontend secara eksplisit mengirim target shiftId lanjutan (multi-shift: menyambung maju/mundur)
     const explicitReqShiftId = (req.body.shiftId && UUID_REGEX.test(req.body.shiftId)) ? req.body.shiftId : null;
-    const isStaleProfileShiftFallback = Boolean(
+    const isStaleProfileShiftFallback = ignoreRequestedShift || Boolean(
       hasDailySchedule &&
       userProfile &&
       explicitReqShiftId &&
@@ -2685,9 +2708,9 @@ app.post('/api/attendances/clock-in', async (req, res) => {
 
     const { shiftId, shiftName } = req.body;
     let resolvedShiftId = null;
-    let resolvedShiftName = shiftName || null;
+    let resolvedShiftName = ignoreRequestedShift ? null : (shiftName || null);
 
-    if (resolvedShiftName) {
+    if (!ignoreRequestedShift && resolvedShiftName) {
       if (resolvedShiftName.includes('Shift III') || resolvedShiftName.includes('Shift 3')) {
         resolvedShiftId = 'c394c927-d6b1-4376-9739-84c78aa8477d';
       } else if (resolvedShiftName.includes('Shift II') || resolvedShiftName.includes('Shift 2')) {
@@ -2698,7 +2721,7 @@ app.post('/api/attendances/clock-in', async (req, res) => {
     }
 
     if (!resolvedShiftId) {
-      if (shiftId && UUID_REGEX.test(shiftId)) {
+      if (!ignoreRequestedShift && shiftId && UUID_REGEX.test(shiftId)) {
         resolvedShiftId = shiftId;
       } else if (activeShiftId && UUID_REGEX.test(activeShiftId)) {
         resolvedShiftId = activeShiftId;
