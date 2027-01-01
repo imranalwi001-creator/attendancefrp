@@ -200,40 +200,17 @@ async function recalculateUserLeaveUsedDays(pool, userId) {
   const ledgerDays = parseInt(ledgerRes.rows[0]?.ledger_days || 0, 10);
 
   // 2. Active annual leave requests (pending = langsung potong saat pengajuan, approved = tetap terhitung)
-  // Hari OFF roster dan tanggal merah TIDAK dihitung, jadi dihitung ulang per pengajuan.
-  const reqRowsRes = await pool.query(`
-    SELECT id, start_date, end_date, total_days
+  // Gunakan total_days tersimpan agar penyesuaian manual historis tetap dihormati.
+  // Hari OFF & tanggal merah sudah dikecualikan saat pengajuan baru (countLeaveWorkingDays).
+  const reqRes = await pool.query(`
+    SELECT COALESCE(SUM(total_days), 0) AS req_days
     FROM hrm_leave_requests
     WHERE user_id = $1
       AND LOWER(leave_type) IN ('cuti_tahunan', 'annual_leave', 'cuti')
       AND status IN ('pending', 'approved')
       AND start_date >= $2::date
   `, [userId, periodStart]);
-  let reqDays = 0;
-  for (const r of (reqRowsRes.rows || [])) {
-    const sd = String(r.start_date).slice(0, 10);
-    const ed = String(r.end_date || r.start_date).slice(0, 10);
-    const holRes = await pool.query(
-      `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS dt FROM hrm_national_holidays WHERE holiday_date BETWEEN $1::date AND $2::date`,
-      [sd, ed]
-    ).catch(() => ({ rows: [] }));
-    const holSet = new Set((holRes.rows || []).map((x) => x.dt));
-    const schedRes = await pool.query(
-      `SELECT TO_CHAR(schedule_date, 'YYYY-MM-DD') AS dt, is_off, shift_code FROM hrm_employee_schedules WHERE user_id = $1 AND schedule_date BETWEEN $2::date AND $3::date`,
-      [userId, sd, ed]
-    ).catch(() => ({ rows: [] }));
-    const schedMap = new Map((schedRes.rows || []).map((x) => [x.dt, x]));
-    let c = 0;
-    const s = new Date(sd); const e = new Date(ed);
-    for (let dt = new Date(s); dt <= e; dt.setDate(dt.getDate() + 1)) {
-      const iso = dt.toISOString().slice(0, 10);
-      if (holSet.has(iso)) continue;
-      const sc = schedMap.get(iso);
-      if (sc && (sc.is_off === true || String(sc.shift_code || '').toUpperCase() === 'OFF')) continue;
-      c++;
-    }
-    reqDays += Math.max(1, c > 0 ? c : Number(r.total_days || 1));
-  }
+  const reqDays = parseInt(reqRes.rows[0]?.req_days || 0, 10);
 
   const totalUsed = Math.max(0, ledgerDays + reqDays);
   await pool.query(
