@@ -1170,7 +1170,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
 
       try {
         const histData = await api.get<{ success: boolean; data?: any[] }>(
-          `/attendances?userId=${encodeURIComponent(user.id)}`
+          `/attendances?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`
         ).catch(() => null);
 
         if (histData && histData.success && Array.isArray(histData.data) && histData.data.length > 0) {
@@ -1270,7 +1270,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
         .catch(() => null);
 
       // 2A-2. Live Leave & Overtime Balance langsung dari server PostgreSQL (authoritative real-time sync)
-      api.get<{ success: boolean; data: any }>(`/leaves/balance?userId=${encodeURIComponent(user.id)}`)
+      api.get<{ success: boolean; data: any }>(`/leaves/balance?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`)
         .then((balRes) => {
           if (balRes?.success && balRes.data) {
             setLiveLeaveBalance(balRes.data);
@@ -1307,7 +1307,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       setUserLeaves(myLeaves);
 
       // 2B-2. Roster Jadwal Kerja & Libur Saya (Sinkron Realtime PostgreSQL Server)
-      api.get<{ success: boolean; data?: any[] }>(`/employee-schedules?userId=${encodeURIComponent(user.id)}`)
+      api.get<{ success: boolean; data?: any[] }>(`/employee-schedules?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`)
         .then((schedRes) => {
           if (schedRes?.success && Array.isArray(schedRes.data) && schedRes.data.length > 0) {
             setUserSchedules(schedRes.data);
@@ -1328,7 +1328,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       hrmHolidayService.fetchHolidays().catch(() => null);
 
       // 2C. Data Permohonan Lembur Saya (Sinkron Realtime PostgreSQL Server)
-      api.get<{ success: boolean; data?: any[] }>(`/overtime?userId=${encodeURIComponent(user.id)}`)
+      api.get<{ success: boolean; data?: any[] }>(`/overtime?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`)
         .then((otRes) => {
           if (otRes?.success && Array.isArray(otRes.data)) {
             setUserOvertimeList(otRes.data);
@@ -3507,7 +3507,7 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
       setLeaveEndDate('');
       setLeaveProofPhoto('');
       try {
-        const balRes = await api.get<{ success: boolean; data: any }>(`/leaves/balance?userId=${encodeURIComponent(user.id)}`);
+        const balRes = await api.get<{ success: boolean; data: any }>(`/leaves/balance?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`);
         if (balRes?.success && balRes.data) {
           setLiveLeaveBalance(balRes.data);
         }

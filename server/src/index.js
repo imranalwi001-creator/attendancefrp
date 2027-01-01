@@ -8331,6 +8331,9 @@ app.put('/api/company', async (req, res) => {
 
 // ─── LEAVE BALANCE ENDPOINT — Flutter fetches fresh quota per karyawan ─────────
 app.get('/api/leaves/balance', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   const { userId } = req.query;
   if (!userId) return res.status(400).json({ success: false, error: 'userId wajib diisi' });
   try {

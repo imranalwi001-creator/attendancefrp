@@ -67,7 +67,7 @@ export const HrmPwaPersonalCalendarView: React.FC<HrmPwaPersonalCalendarViewProp
 
     try {
       // 1. Fetch Roster Matrix Schedules from Database
-      const schedPromise = fetch(`/api/employee-schedules?month=${selectedMonth}&userId=${encodeURIComponent(targetUserId)}`)
+      const schedPromise = fetch(`/api/employee-schedules?month=${selectedMonth}&userId=${encodeURIComponent(targetUserId)}&_t=${Date.now()}`)
         .then((r) => r.json())
         .then((res) => {
           if (res.success && Array.isArray(res.data)) {
@@ -81,7 +81,7 @@ export const HrmPwaPersonalCalendarView: React.FC<HrmPwaPersonalCalendarViewProp
         .catch(() => {});
 
       // 2. Fetch Actual Attendance Records
-      const attPromise = fetch(`/api/attendances?month=${selectedMonth}&userId=${encodeURIComponent(targetUserId)}`)
+      const attPromise = fetch(`/api/attendances?month=${selectedMonth}&userId=${encodeURIComponent(targetUserId)}&_t=${Date.now()}`)
         .then((r) => r.json())
         .then((res) => {
           if (res.success && Array.isArray(res.data)) {
@@ -96,7 +96,7 @@ export const HrmPwaPersonalCalendarView: React.FC<HrmPwaPersonalCalendarViewProp
         .catch(() => {});
 
       // 3. Fetch Approved Leaves
-      const leavePromise = fetch(`/api/leaves?userId=${encodeURIComponent(targetUserId)}&status=approved`)
+      const leavePromise = fetch(`/api/leaves?userId=${encodeURIComponent(targetUserId)}&status=approved&_t=${Date.now()}`)
         .then((r) => r.json())
         .then((res) => {
           if (res.success && Array.isArray(res.data)) {
@@ -120,7 +120,7 @@ export const HrmPwaPersonalCalendarView: React.FC<HrmPwaPersonalCalendarViewProp
         .catch(() => {});
 
       // 4. Fetch Approved/Pending Overtime Records (SPKL)
-      const otPromise = fetch(`/api/overtime?userId=${encodeURIComponent(targetUserId)}`)
+      const otPromise = fetch(`/api/overtime?userId=${encodeURIComponent(targetUserId)}&_t=${Date.now()}`)
         .then((r) => r.json())
         .then((res) => {
           if (res.success && Array.isArray(res.data)) {
