@@ -148,32 +148,6 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
     return () => clearInterval(timer);
   }, []);
 
-  // Minta izin notifikasi HP (untuk pengingat lupa ceklok) - sekali saja
-  useEffect(() => {
-    try {
-      if ('Notification' in window && Notification.permission === 'default') {
-        Notification.requestPermission().catch(() => {});
-      }
-    } catch (_) {}
-  }, []);
-
-  // Tampilkan notifikasi lokal HP saat ada pengingat ceklok baru (unread)
-  const seenReminderIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    try {
-      const reminders = (userNotifications || []).filter((n: any) => !n.isRead && String(n.title || '').toLowerCase().includes('ceklok'));
-      for (const n of reminders) {
-        const id = String(n.id || n.created_at);
-        if (seenReminderIdsRef.current.has(id)) continue;
-        seenReminderIdsRef.current.add(id);
-        if ('Notification' in window && Notification.permission === 'granted') {
-          try {
-            new Notification(String(n.title || 'Pengingat Ceklok'), { body: String(n.message || ''), tag: id });
-          } catch (_) {}
-        }
-      }
-    } catch (_) {}
-  }, [userNotifications]);
 
   // Location & Geofence (Cached restoration for instant lock & anti-flapping)
   const [currentCoords, setCurrentCoords] = useState<{ lat: number; lng: number } | null>(() => {
@@ -543,6 +517,33 @@ export const HrmPwaAttendanceView: React.FC<HrmPwaAttendanceViewProps> = ({ onSw
   // Notification Bell Drawer & List
   const [notificationsDrawerOpen, setNotificationsDrawerOpen] = useState(false);
   const [userNotifications, setUserNotifications] = useState<import('@/types/hrm').HrmNotification[]>([]);
+
+  // Minta izin notifikasi HP (untuk pengingat lupa ceklok) - sekali saja
+  useEffect(() => {
+    try {
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch (_) {}
+  }, []);
+
+  // Tampilkan notifikasi lokal HP saat ada pengingat ceklok baru (unread)
+  const seenReminderIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    try {
+      const reminders = (userNotifications || []).filter((n: any) => !n.isRead && String(n.title || '').toLowerCase().includes('ceklok'));
+      for (const n of reminders) {
+        const id = String(n.id || n.created_at);
+        if (seenReminderIdsRef.current.has(id)) continue;
+        seenReminderIdsRef.current.add(id);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification(String(n.title || 'Pengingat Ceklok'), { body: String(n.message || ''), tag: id });
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }, [userNotifications]);
 
   // Monthly Shift Schedule Modal
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
