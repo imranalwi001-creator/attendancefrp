@@ -146,7 +146,7 @@ app.post('/api/auth/login', async (req, res) => {
       LEFT JOIN hrm_divisions d ON p.division_id = d.id
       LEFT JOIN hrm_shifts s ON p.shift_id = s.id
       LEFT JOIN hrm_payroll_salary_profiles sp ON sp.user_id = p.id
-      WHERE (LOWER(p.email) = $1 OR LOWER(p.nip) = $1) AND p.is_active = true
+      WHERE (LOWER(p.email) = $1 OR LOWER(p.nip) = $1) AND (p.is_active = true OR EXISTS (SELECT 1 FROM hrm_payroll_slips s WHERE s.user_id = p.id AND s.status = 'paid'))
       LIMIT 1;
     `;
     const result = await pool.query(query, [cleanId]);
@@ -762,6 +762,9 @@ function streamBase64Media(req, res, raw, etagPrefix, entityId, notFoundMsg) {
 }
 
 app.get('/api/sync/bootstrap', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   try {
     // Jalankan auto-close rekonsiliasi secara periodik di latar belakang (non-blocking) agar bootstrap tetap instan
     if (Date.now() - lastBootstrapAutoCloseMs > 5 * 60 * 1000) {
@@ -14884,6 +14887,10 @@ app.post('/api/payroll/periods/:id/generate', async (req, res) => {
 
     if (!period) {
       return res.status(404).json({ success: false, error: 'Periode payroll tidak ditemukan di database' });
+    }
+
+    if (String(period.status || '').toLowerCase() === 'paid') {
+      return res.status(409).json({ success: false, error: 'Periode payroll sudah dibayar (paid). Generate ulang tidak diizinkan agar nominal slip tidak tertimpa.' });
     }
 
     const summary = await generateBackendPayrollForPeriod(pool, period);
